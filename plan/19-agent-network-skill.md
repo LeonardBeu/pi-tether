@@ -136,7 +136,7 @@ implement the login screen, but you don't know the exact JWT shape the
 4. Use the received info to complete your original task
 5. Reply to the orchestrator (with `re === "<original task id>"`)
 
-The transport layer (`peer.request()`) blocks until the reply arrives
+The transport layer (`agent_request()`) blocks until the reply arrives
 or times out. Use a reasonable timeout (30–60s for simple questions).
 
 ### Limits
@@ -156,7 +156,7 @@ or times out. Use a reasonable timeout (30–60s for simple questions).
 ## Asking multiple agents in parallel
 
 You frequently need info from **several agents at once** before you can
-proceed. The transport supports this natively — every `peer.request()`
+proceed. The transport supports this natively — every `agent_request()`
 returns a `Promise`, and each request has a unique `id` so the pending
 map demuxes replies correctly. **Multiple requests in flight never get
 confused with each other.**
@@ -169,8 +169,8 @@ serial is 600ms, parallel is 200ms.
 
 ```typescript
 const [beAnswer, feAnswer] = await Promise.all([
-  peer.request("backend", { question: "JWT shape?" }),
-  peer.request("frontend", { question: "current theme tokens?" }),
+  agent_request("backend", { question: "JWT shape?" }),
+  agent_request("frontend", { question: "current theme tokens?" }),
 ]);
 // both arrived, you have both answers, continue your work
 ```
@@ -180,7 +180,7 @@ const [beAnswer, feAnswer] = await Promise.all([
 ```typescript
 const peers = ["backend", "frontend", "infra"];
 const answers = await Promise.all(
-  peers.map((p) => peer.request(p, { question: "ETA for Y?" }))
+  peers.map((p) => agent_request(p, { question: "ETA for Y?" }))
 );
 // answers[i] correlates to peers[i] by array index
 ```
@@ -189,8 +189,8 @@ const answers = await Promise.all(
 
 ```typescript
 const winner = await Promise.race([
-  peer.request("worker-1", taskBody),
-  peer.request("worker-2", taskBody),
+  agent_request("worker-1", taskBody),
+  agent_request("worker-2", taskBody),
 ]);
 // useful for redundant queries; losing requests still finish
 // in the background but their replies are silently dropped
@@ -200,8 +200,8 @@ const winner = await Promise.race([
 
 ```typescript
 const settled = await Promise.allSettled([
-  peer.request("a", q1, 30_000),
-  peer.request("b", q2, 30_000),
+  agent_request("a", q1, 30_000),
+  agent_request("b", q2, 30_000),
 ]);
 const okReplies = settled
   .filter((r) => r.status === "fulfilled")
@@ -382,9 +382,11 @@ breaking other agents' flow. Re-read it when in doubt.
 ## Mini-FAQ
 
 **Q: Can I send a message to myself?**
-A: Technically yes (`to: <your own name>`), the broker delivers it
-back. But useless — just do what you were going to do without the
-message.
+A: No. Both `agent_send` and `agent_request` refuse early with an
+error (`"cannot agent_send to yourself"`) when `to` matches your
+assigned name. The broker also drops unicast self-loops as a second
+line of defense. There's no upside — just do the work directly
+instead of round-tripping through the network.
 
 **Q: What happens to messages I sent before the recipient joined?**
 A: The broker drops them with a warning log. There is no persistent
