@@ -24,7 +24,9 @@ jobs:
           cache: pnpm
           cache-dependency-path: pi-extension/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      # prepublishOnly runs typecheck + tests + build
-      - run: pnpm publish --access public
+      # prepublishOnly runs typecheck + tests + build.
+      # --no-git-checks: CI checks out a detached tag, so pnpm's branch/clean
+      # checks (publish-branch=master|main) can never pass here.
+      - run: pnpm publish --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
