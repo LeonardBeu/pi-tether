@@ -159,3 +159,15 @@ Estas decisões foram **propositalmente adiadas**. Quando alguém quiser fechar,
 - **Decisão revertida** → não apague o bullet original; **risque** (`~~texto~~`) e adicione a nova abaixo com data e razão
 - **Decisão deixada em aberto** → vai pra "Em aberto"
 - **Não** edite este arquivo em silêncio durante implementação. Decisões existem em conversa explícita
+
+---
+
+## Fork (2026-12-18) — escopo e thinking
+
+| Decisão | Razão / nota |
+|---|---|
+| **Fork escopo: pi-extension + relay + app** | cockpit/site/rp-s3/branding removidos; app fica por ser o único cliente do protocolo e harness de teste do relay |
+| **Thinking feature adotada (plano 73)** | Portada do stash upstream; gates de capability preservam apps antigos; relay inalterado |
+| **Ids de row de thinking únicos por bloco** | Corrige colisão `thinking_$inReplyTo` em turns com múltiplos blocos de thinking (review do stash) |
+| **Capability de thinking atualizada por sync** | add se `thinking:true`, delete caso contrário — sem stickiness |
+| **PWA antes de nativo** | Sem forma de deployar iOS; web é o caminho primário (plano de web port: ~6–8 edits pequenos) |
