@@ -22,6 +22,7 @@ jobs:
         with:
           context: ./relay
           push: true
+          # GHCR image paths must be lowercase; repo owner is iCooKie123
           tags: |
-            ghcr.io/${{ github.repository }}/relay:${{ github.ref_name }}
-            ghcr.io/${{ github.repository }}/relay:latest
+            ghcr.io/icookie123/pi-tether/relay:${{ github.ref_name }}
+            ghcr.io/icookie123/pi-tether/relay:latest
