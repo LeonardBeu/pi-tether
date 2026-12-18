@@ -168,20 +168,20 @@ Wave C.
 
 ## Fork port — review findings (2026-12-18)
 
-Portado do stash `plan/73` do monorepo upstream (Waves A+B estavam prontas; Wave C
-também veio no stash, apesar do DoD marcar "aberta"). Review do stash encontrou:
+Ported from the upstream `plan/73` stash (Waves A+B were done; Wave C shipped in the stash too,
+despite the DoD marking it "aberta"). Stash review found:
 
-1. **Dup replay id (corrigir antes do merge)**: `pi-extension/src/index.ts:5034` dá a
-   todo evento thinking o mesmo `in_reply_to` dentro de um turn; o app vira isso em
-   id de row determinístico (`app/lib/data/sync/sync_service.dart:872`,
-   `thinking_$inReplyTo`) → múltiplos blocos de thinking por turn colidem no id.
-   Fix: id único por bloco (ex: `thinking_${inReplyTo}_${blockIndex}`) + teste de
-   multi-thinking-por-turn.
-2. **Capability sticky**: sync posterior sem `thinking:true` nunca remove o peer.
-   Decisão: atualizar por sync (add se declara, delete se não) — 1 linha.
-3. **Invariant frágil**: `_finalizeThinkingSegment` só funciona pareado com
-   `_finalizeSegment` (que zera `_streaming`). Reset defensivo de
-   `thinkingBuffer` ou comentário forte.
-4. Release: pi-extension antes/do mesmo que o app (flag ignorada = feature muda).
+1. **Dup replay id (fix before merge)**: `pi-extension/src/index.ts:5034` gives every thinking event
+   the same `in_reply_to` within a turn; the app turns that into a deterministic row id
+   (`app/lib/data/sync/sync_service.dart:872`, `thinking_$inReplyTo`) → multiple thinking blocks per
+   turn collide on the id. Fix: unique id per block (e.g. `thinking_${inReplyTo}_${blockIndex}`) +
+   multi-thinking-per-turn test.
+2. **Capability sticky**: a later sync without `thinking:true` never removes the peer.
+   Decision: update per sync (add when declared, delete when not) — 1 line.
+3. **Fragile invariant**: `_finalizeThinkingSegment` only works paired with `_finalizeSegment`
+   (which nulls `_streaming`). Defensive reset of `thinkingBuffer` or a strong comment.
+4. Release: pi-extension before/with the app (flag ignored = feature silently does nothing).
 
-DoD do fork: Wave A/B/C do stash + itens 1–3 acima + `pnpm test && flutter test` verdes.
+Fork DoD: stash Waves A/B/C + items 1–3 above + `pnpm test && flutter test` green.
+
+(Note: body above this section is the upstream plan, kept in Portuguese verbatim.)
