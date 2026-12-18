@@ -1,0 +1,17 @@
+# Repo-root context for relay/Dockerfile: keep heavy/irrelevant trees out.
+.git
+.github
+**/node_modules
+**/.dart_tool
+app/build
+app/ios
+app/android
+app/macos
+app/linux
+app/windows
+app/test
+pi-extension/dist
+relay/target
+**/.orchestration
+**/plan
+*.md

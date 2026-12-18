@@ -20,7 +20,10 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         with:
-          context: ./relay
+          # Context is the repo root: relay/Dockerfile bakes the Flutter web
+          # dist (app/) into the image as well.
+          context: .
+          file: relay/Dockerfile
           push: true
           # GHCR image paths must be lowercase; repo owner is iCooKie123
           tags: |
