@@ -44,7 +44,6 @@
     "url": "git+https://github.com/jacobaraujo7/pi_tether.git",
     "directory": "pi-extension"
   },
-  "homepage": "https://pi-tether.jacobmoura.work",
   "bugs": {
     "url": "https://github.com/jacobaraujo7/pi_tether/issues"
   },

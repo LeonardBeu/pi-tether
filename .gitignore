@@ -4,14 +4,9 @@
 # but DO track CI workflows (the `.*` rule above would otherwise ignore .github/)
 !.github/
 !.gitattributes
-# contracts/ e fixtures são versionados (testes do pi-extension leem daqui);
-# results/ continua efêmero (regra abaixo).
-!.orchestration/
-
-# orchestration: results são efêmeros (logs de execução de cada task);
-# INSTRUCTIONS.md e contracts/ ficam versionados (contrato compartilhado).
-.orchestration/results/*
-!.orchestration/results/.gitkeep
+# agent-orchestration artifacts are ephemeral; protocol fixtures live in
+# pi-extension/test/contracts-fixtures (tracked with the tests).
+.orchestration/
 
 # Node
 node_modules/
