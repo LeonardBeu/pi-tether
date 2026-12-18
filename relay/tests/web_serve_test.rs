@@ -67,3 +67,24 @@ async fn health_survives_web_config() {
     let port = start_relay_with_web(&["index.html"], &[]).await;
     assert_eq!(get(port, "/health").await.status().as_u16(), 200);
 }
+
+#[tokio::test]
+async fn traversal_above_web_dir_is_404() {
+    let port = start_relay_with_web(&["index.html"], &[]).await;
+    // A file OUTSIDE the web dir, one level up; reqwest/URL normalizes ".."
+    // away, so speak raw HTTP to reach the unnormalized path.
+    let secret = std::env::temp_dir().join(format!("pitether-traversal-{}.txt", std::process::id()));
+    std::fs::write(&secret, b"secret-bytes").unwrap();
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let req = format!(
+        "GET /../{} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n",
+        secret.file_name().unwrap().to_string_lossy()
+    );
+    tokio::io::AsyncWriteExt::write_all(&mut stream, req.as_bytes()).await.unwrap();
+    let mut resp = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut resp).await.unwrap();
+    let body = String::from_utf8_lossy(&resp);
+    let _ = std::fs::remove_file(&secret);
+    assert!(body.starts_with("HTTP/1.1 404"), "{body}");
+    assert!(!body.contains("secret-bytes"));
+}

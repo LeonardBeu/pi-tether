@@ -109,6 +109,11 @@ async fn web_fallback(OriginalUri(uri): OriginalUri, State(state): State<AppStat
         None => return web_not_configured(),
     };
     let rel = uri.path().trim_start_matches('/');
+    // Raw `..` segments must never escape the web dir: starts_with() is a
+    // lexical prefix check and "/web/../../etc/passwd" passes it.
+    if rel.split('/').any(|seg| seg == "..") {
+        return web_not_found();
+    }
     let candidate = dir.join(rel);
     if !rel.is_empty() && candidate.is_file() && candidate.starts_with(dir) {
         return match std::fs::read(&candidate) {

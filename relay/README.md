@@ -95,7 +95,7 @@ docker run -d \
 The relay listens on a **single port** (`3000` by default) and serves three
 surfaces at once:
 
-- `GET /` — WebSocket upgrade (the peer protocol)
+- `GET /` — WebSocket upgrade (the peer protocol) · plain `GET /` serves the bundled web app (see below)
 - `GET /health` — health check (returns `200 OK`)
 - `GET / POST /mesh/<owner_pk_hash>` — signed membership versions
 
@@ -115,6 +115,8 @@ state at the next mutation.
 |---|---|---|
 | `PITETHER_RELAY_PORT` | `3000` | TCP port that serves the WebSocket upgrade, `/health`, and `/mesh/*` (all on the same port) |
 | `PITETHER_MESH_DB_PATH` | `/data/mesh.db` in Docker · `data/mesh.db` (cwd-relative) for bare-metal builds | Path to the SQLite database that stores signed membership versions. The parent directory is created automatically on first boot. The Docker image presets this to `/data/mesh.db` and declares `/data` as a volume — see the volume note above |
+| `PITETHER_WEB_DIR` | `/web` in Docker · unset (no web app) bare-metal | Directory served as the Flutter web app, same-origin on the relay port. The Docker image bakes `flutter build web` output into `/web`; set to empty to run relay-only |
+| `PITETHER_CORS_ORIGINS` | _(none)_ | Comma-separated origins allowed to call `/mesh/*` from a browser on another origin. Same-origin web app needs none |
 | `RUST_LOG` | _(none)_ | Log level filter — e.g. `info`, `debug`, `warn` |
 
 Example with a custom port and logging (volume mount is the same):
