@@ -1,0 +1,97 @@
+# cmux / claude
+.fresh/
+.*
+# but DO track CI workflows (the `.*` rule above would otherwise ignore .github/)
+!.github/
+!.gitattributes
+
+# orchestration: results são efêmeros (logs de execução de cada task);
+# INSTRUCTIONS.md e contracts/ ficam versionados (contrato compartilhado).
+.orchestration/results/*
+!.orchestration/results/.gitkeep
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Rust
+target/
+
+# NextJS
+.next/
+out/
+.vercel/
+
+# Flutter / Dart
+dockercache/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+.packages
+.pub-cache/
+.pub/
+
+# iOS
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/Flutter.framework
+ios/Flutter/Flutter.podspec
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+ios/Runner/GeneratedPluginRegistrant.*
+ios/Flutter/ephemeral/
+
+# Android
+android/.gradle/
+android/local.properties
+android/app/release/
+android/.kotlin/
+**/android/captures/
+**/android/gradlew
+**/android/gradlew.bat
+**/android/local.properties
+**/android/**/GeneratedPluginRegistrant.java
+
+# Editor
+.vscode/
+.idea/
+*.iml
+*.swp
+.DS_Store
+
+# Env / secrets
+.env
+.env.local
+.env.*.local
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Test artifacts — pi-extension model-persist test writes a real settings.json
+pi-extension/test/.pi/
+
+# Per-cwd remote-pi runtime config (agent_name, auto_start_relay) — machine-local
+# state written by `remote-pi claude` / the wizard, never repo content. Matches
+# any `.pi/` dir at any depth (root, pi-extension/, subprojects).
+.pi/
+
+# Cockpit: tasks.json é versionado (config do Task Run); resto do .cockpit/ não
+!.cockpit/
+.cockpit/*
+!.cockpit/tasks.json
+graphify-out
+.cockpit/worktrees/
+
+# Material de divulgação (slides, PNGs exportados, copy de post). É conteúdo de
+# campanha, não do produto: muda por rede social e por publicação, e os PNGs
+# exportados são derivados dos .html. Fica local.
+marketing/
+
+openspec
