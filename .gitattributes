@@ -5,3 +5,4 @@ app/packages/pi_tether_identity/lib/src/owner_identity_factory_native.dart text 
 app/packages/pi_tether_identity/lib/src/owner_identity_factory_web.dart text eol=lf
 app/packages/pi_tether_identity/lib/src/web_owner_identity_store.dart text eol=lf
 relay/tests/web_serve_test.rs text eol=lf
+app/web/**/*.png binary
