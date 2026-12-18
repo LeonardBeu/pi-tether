@@ -1,4 +1,4 @@
-# Remote Pi — Relay (Rust)
+# Pi Tether — Relay (Rust)
 
 Servidor WebSocket que autentica conexões por `peer_id`, roteia tráfego App↔Pi,
 autoriza e encaminha envelopes Pi→Pi e mantém metadados de membership assinados

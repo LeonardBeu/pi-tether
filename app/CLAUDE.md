@@ -1,6 +1,6 @@
-# Remote Pi — App (Flutter)
+# Pi Tether — App (Flutter)
 
-Cliente mobile (iOS + Android) do Remote Pi. Pareia via QR, lista sessões do Pi,
+Cliente mobile (iOS + Android) do Pi Tether. Pareia via QR, lista sessões do Pi,
 chat com streaming, approval cards para tool calls.
 
 ## Stack

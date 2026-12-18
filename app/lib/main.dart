@@ -21,17 +21,17 @@ void main() async {
   // Eagerly construct the SSOT writer so it's consuming the channel from boot
   // (messages can arrive before the chat screen mounts).
   injector.get<SyncService>();
-  runApp(const RemotePiApp());
+  runApp(const PiTetherApp());
 }
 
-class RemotePiApp extends StatefulWidget {
-  const RemotePiApp({super.key});
+class PiTetherApp extends StatefulWidget {
+  const PiTetherApp({super.key});
 
   @override
-  State<RemotePiApp> createState() => _RemotePiAppState();
+  State<PiTetherApp> createState() => _PiTetherAppState();
 }
 
-class _RemotePiAppState extends State<RemotePiApp> with WidgetsBindingObserver {
+class _PiTetherAppState extends State<PiTetherApp> with WidgetsBindingObserver {
   late final _router = buildRouter(
     injector.get<PairingStorage>(),
     injector.get<ConnectionManager>(),
@@ -94,7 +94,7 @@ class _RemotePiAppState extends State<RemotePiApp> with WidgetsBindingObserver {
       // [Preferences] → this Consumer rebuilds → MaterialApp swaps theme.
       child: Consumer<Preferences>(
         builder: (context, prefs, _) => MaterialApp.router(
-          title: 'Remote Pi',
+          title: 'Pi Tether',
           theme: buildLightTheme(),
           darkTheme: buildDarkTheme(),
           themeMode: prefs.themeMode,

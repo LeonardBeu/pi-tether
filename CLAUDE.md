@@ -1,4 +1,4 @@
-# Remote Pi (fork) — agent guide
+# Pi Tether (fork) — agent guide
 
 Monorepo with three subprojects: `pi-extension/` (Node/TS Pi host extension), `relay/` (Rust WebSocket relay), `app/` (Flutter owner client).
 

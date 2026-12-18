@@ -1,10 +1,10 @@
-# Remote Pi — Pi Extension (Node + TypeScript)
+# Pi Tether — Pi Extension (Node + TypeScript)
 
 Extensão para o [Pi coding agent](https://github.com/earendil-works/pi) que
-adiciona o slash command `/remote-pi`. Embarca o SDK do Pi
+adiciona o slash command `/pi-tether`. Embarca o SDK do Pi
 (`@earendil-works/pi-coding-agent`) e expõe via WebSocket pro relay.
 
-Faz parte da **mesh de agentes coding cross-PC** do Remote Pi: cada PC
+Faz parte da **mesh de agentes coding cross-PC** do Pi Tether: cada PC
 roda esta extensão (Node daemon) com uma Pi-key Ed25519 no keyring do
 sistema; o celular é autenticador inicial via QR; entre PCs irmãos do
 mesmo Owner, broker UDS local + relay forward Pi-to-Pi via WS roteiam
@@ -32,18 +32,18 @@ Protocolo, identidades, ACK, roteamento cross-PC e trust model: ver
 
 Ordem de resolução (precedência):
 
-1. `process.env.REMOTE_PI_RELAY` — escape hatch pra CI/ops
+1. `process.env.PI_TETHER_RELAY` — escape hatch pra CI/ops
 2. `~/.pi/remote/config.json` (`{ "relay": "..." }`) — persistido via
-   `/remote-pi set-relay <url>`
+   `/pi-tether set-relay <url>`
 3. `kDefaultRelayUrl` (`https://relay-rp1.jacobmoura.work`) — produção
 
 Slash commands:
 
-- `/remote-pi set-relay <http://… | https://…>` — grava URL em
+- `/pi-tether set-relay <http://… | https://…>` — grava URL em
   `~/.pi/remote/config.json`. Validação rejeita `ws://`, `wss://`,
   string vazia e URLs malformadas (a extensão converte http(s)→ws(s)
   internamente ao abrir o WebSocket).
-- `/remote-pi config` — mostra a URL efetiva atual + de qual fonte vem
+- `/pi-tether config` — mostra a URL efetiva atual + de qual fonte vem
   (`env`/`config`/`default`).
 
 `_cmdStart` chama `resolveRelayUrl()` e exibe o `source` no notify

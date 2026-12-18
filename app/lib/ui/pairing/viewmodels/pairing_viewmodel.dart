@@ -48,7 +48,7 @@ class PairingViewModel extends ViewModel<PairingState> {
     if (state is PairingConnecting) return;
 
     final qr = QrPairPayload.tryParse(rawUri);
-    if (qr == null) return; // not a remotepi:// QR — ignore silently
+    if (qr == null) return; // not a pitether:// QR — ignore silently
 
     emit(PairingConnecting(sessionName: qr.sessionName));
 
@@ -80,7 +80,7 @@ class PairingViewModel extends ViewModel<PairingState> {
             onTimeout: () => throw const pair_flow.PairingError(
               code: 'pair_timeout',
               message:
-                  'Timed out — make sure /remote-pi is running on your Mac',
+                  'Timed out — make sure /pi-tether is running on your Mac',
             ),
           );
 
@@ -135,8 +135,8 @@ class PairingViewModel extends ViewModel<PairingState> {
   static String _friendlyError(pair_flow.PairingError e) => switch (e.code) {
     'token_expired' => 'QR expired — generate a new one on your Mac',
     'token_consumed' => 'QR already used — generate a new one',
-    'token_unknown' => 'QR not recognized by Mac — re-run /remote-pi pair',
-    'pair_timeout' => 'Timed out — make sure /remote-pi is running on your Mac',
+    'token_unknown' => 'QR not recognized by Mac — re-run /pi-tether pair',
+    'pair_timeout' => 'Timed out — make sure /pi-tether is running on your Mac',
     _ => e.message.isEmpty ? e.code : e.message,
   };
 

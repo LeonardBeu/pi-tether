@@ -3,7 +3,7 @@ import qrTerminal from "qrcode-terminal";
 
 /** Default ephemeral-token lifetime (also the QR rotation period). */
 export const TOKEN_TTL_MS = 60_000;
-/** Bounds for a caller-supplied pairing TTL (e.g. `/remote-pi pair --ttl <s>`). */
+/** Bounds for a caller-supplied pairing TTL (e.g. `/pi-tether pair --ttl <s>`). */
 export const PAIR_TTL_MIN_MS = 10_000;
 export const PAIR_TTL_MAX_MS = 600_000;
 
@@ -85,7 +85,7 @@ export function buildQRUri(
     n: sessionName.slice(0, 80),
   });
   if (roomId) params.set("rm", roomId);
-  return `remotepi://pair?${params.toString()}`;
+  return `pitether://pair?${params.toString()}`;
 }
 
 /**

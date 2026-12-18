@@ -1274,7 +1274,7 @@ class PairError extends ServerMessage {
 }
 
 /// Graceful disconnect notice sent by the Pi right before it closes the
-/// channel (e.g. `/remote-pi stop`, session replaced, shutdown). The app
+/// channel (e.g. `/pi-tether stop`, session replaced, shutdown). The app
 /// treats this as a terminal "Pi went offline" signal, stops the retry
 /// loop, and surfaces a banner. Reconnect is manual.
 enum ByeReason { peerStop, sessionReplaced, shutdown, unknown }

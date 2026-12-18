@@ -75,7 +75,7 @@ PODS:
   - nanopb/decode (2.30910.0)
   - nanopb/encode (2.30910.0)
   - PromisesObjC (2.4.0)
-  - remote_pi_identity (0.2.0):
+  - pi_tether_identity (0.2.0):
     - Flutter
   - SDWebImage (5.21.7):
     - SDWebImage/Core (= 5.21.7)
@@ -89,7 +89,7 @@ DEPENDENCIES:
   - flutter_image_compress_common (from `.symlinks/plugins/flutter_image_compress_common/ios`)
   - flutter_secure_storage (from `.symlinks/plugins/flutter_secure_storage/ios`)
   - mobile_scanner (from `.symlinks/plugins/mobile_scanner/ios`)
-  - remote_pi_identity (from `.symlinks/plugins/remote_pi_identity/ios`)
+  - pi_tether_identity (from `.symlinks/plugins/pi_tether_identity/ios`)
 
 SPEC REPOS:
   trunk:
@@ -119,8 +119,8 @@ EXTERNAL SOURCES:
     :path: ".symlinks/plugins/flutter_secure_storage/ios"
   mobile_scanner:
     :path: ".symlinks/plugins/mobile_scanner/ios"
-  remote_pi_identity:
-    :path: ".symlinks/plugins/remote_pi_identity/ios"
+  pi_tether_identity:
+    :path: ".symlinks/plugins/pi_tether_identity/ios"
 
 SPEC CHECKSUMS:
   Flutter: cabc95a1d2626b1b06e7179b784ebcf0c0cde467
@@ -141,7 +141,7 @@ SPEC CHECKSUMS:
   mobile_scanner: 92e8812bf22a8f84131e2a7f9d0f44dad1a4742b
   nanopb: 438bc412db1928dac798aa6fd75726007be04262
   PromisesObjC: f5707f49cb48b9636751c5b2e7d227e43fba9f47
-  remote_pi_identity: b53742ad2fe568f993888c982bfa524c5e1b647a
+  pi_tether_identity: b53742ad2fe568f993888c982bfa524c5e1b647a
   SDWebImage: e9fc87c1aab89a8ab1bbd74eba378c6f53be8abf
   SDWebImageWebPCoder: 0e06e365080397465cc73a7a9b472d8a3bd0f377
 

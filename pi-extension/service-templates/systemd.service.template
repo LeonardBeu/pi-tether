@@ -1,6 +1,6 @@
 [Unit]
-Description=Remote Pi daemon supervisor (plan/26)
-Documentation=https://remote-pi.jacobmoura.work
+Description=Pi Tether daemon supervisor (plan/26)
+Documentation=https://pi-tether.jacobmoura.work
 After=default.target
 
 [Service]

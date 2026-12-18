@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/jacobaraujo7/remote_pi/main/branding/logo-full.svg" width="160" alt="Remote Pi logo" />
+  <img src="https://raw.githubusercontent.com/jacobaraujo7/pi_tether/main/branding/logo-full.svg" width="160" alt="Pi Tether logo" />
 </p>
 
-<h1 align="center">Remote Pi</h1>
+<h1 align="center">Pi Tether</h1>
 
 > Extend the [Pi coding agent](https://github.com/earendil-works/pi) with two
 > superpowers: agents that talk to each other on the same machine, and a mobile
 > app that drives Pi from your phone.
 
-**Homepage:** <https://remote-pi.jacobmoura.work>
+**Homepage:** <https://pi-tether.jacobmoura.work>
 
-`/remote-pi` is a single slash command that wires both at once. Run it; the
+`/pi-tether` is a single slash command that wires both at once. Run it; the
 first time it asks a couple of questions and you are done.
 
 ## Protocol & Security
@@ -27,22 +27,22 @@ document — this README only covers user-facing setup.
 Install the extension (one-time):
 
 ```bash
-pi install npm:remote-pi
+pi install npm:pi-tether
 ```
 
 Then in any Pi terminal:
 
 ```text
-/remote-pi
+/pi-tether
 ```
 
 The first run shows a short interactive wizard (agent name, default session,
-whether to auto-start the relay). On every following run, `/remote-pi` joins
+whether to auto-start the relay). On every following run, `/pi-tether` joins
 the local agent session and starts the relay automatically — no extra typing.
 
 ### Try the agent network in 30 seconds
 
-Open **two** Pi terminals in the same directory and run `/remote-pi` in each.
+Open **two** Pi terminals in the same directory and run `/pi-tether` in each.
 Both join the same session. Now just talk to the LLM — it has the tools.
 
 In terminal A (say it ended up named `agent-A`):
@@ -73,7 +73,7 @@ normalize it.
 
 ## What it does
 
-Remote Pi adds two independent layers on top of Pi. You can use either, or
+Pi Tether adds two independent layers on top of Pi. You can use either, or
 both:
 
 ### 1) Agent network (local broker, optional cross-PC relay)
@@ -119,7 +119,7 @@ trust boundaries.
 **Get the app** — all current download options (Google Play, App Store, and
 direct builds while public releases roll out):
 
-<https://remote-pi.jacobmoura.work/#get-the-app>
+<https://pi-tether.jacobmoura.work/#get-the-app>
 
 ---
 
@@ -174,17 +174,17 @@ messages are unaffected.
 Requirements: Node 20+, Pi (the host coding agent).
 
 ```bash
-pi install npm:remote-pi
+pi install npm:pi-tether
 ```
 
-The extension self-registers the `/remote-pi` slash command and deploys an
+The extension self-registers the `/pi-tether` slash command and deploys an
 agent skill that teaches the LLM how to use `list_peers`, `agent_send`, and the
 event-driven inbox/reply flow.
 
 To verify:
 
 ```text
-/remote-pi config
+/pi-tether config
 ```
 
 It should print the effective relay URL and where it came from
@@ -192,19 +192,19 @@ It should print the effective relay URL and where it came from
 
 ---
 
-## Using `/remote-pi`
+## Using `/pi-tether`
 
 The bare command is the everyday entry point:
 
 ```text
-/remote-pi
+/pi-tether
 ```
 
 Behavior depends on whether there's a local config for this directory:
 
 | State | What happens |
 |---|---|
-| First run (no `.pi/remote-pi/config.json`) | Interactive wizard → saves config → joins agent session → starts relay (if you opted in) |
+| First run (no `.pi/pi-tether/config.json`) | Interactive wizard → saves config → joins agent session → starts relay (if you opted in) |
 | Returning user, auto-start enabled | Joins agent session + starts relay automatically, then prints status |
 | Returning user, auto-start disabled | Prints status only; join/relay must be run manually |
 
@@ -216,35 +216,35 @@ The wizard asks three questions:
 2. **Default session** — the name of the agent-network room for this
    directory. Multiple terminals in the same directory join the same session.
 3. **Auto-start relay (for mobile app access)?** — `Yes` if you want
-   `/remote-pi` to also connect to the relay so the mobile app can reach this
+   `/pi-tether` to also connect to the relay so the mobile app can reach this
    Pi. `No` for local-only use (agent network without mobile access).
 
-Re-run the wizard later with `/remote-pi setup`.
+Re-run the wizard later with `/pi-tether setup`.
 
 ---
 
 ## Pairing a mobile device
 
-Once the relay is up (`/remote-pi relay status` shows `started` or `paired`):
+Once the relay is up (`/pi-tether relay status` shows `started` or `paired`):
 
 ```text
-/remote-pi pair
+/pi-tether pair
 ```
 
-A QR code is printed in the terminal. Scan it with the Remote Pi mobile app.
+A QR code is printed in the terminal. Scan it with the Pi Tether mobile app.
 Pairing is **per machine** — once a device is paired, every Pi process on
 this machine accepts it (it lives in `~/.pi/remote/peers.json`).
 
 To list paired devices:
 
 ```text
-/remote-pi devices
+/pi-tether devices
 ```
 
 To remove one:
 
 ```text
-/remote-pi revoke <shortid>
+/pi-tether revoke <shortid>
 ```
 
 The shortid is the first 8 chars shown by `devices`.
@@ -299,15 +299,15 @@ keypair authentication, layering a VPN on top means **only your devices** can
 even reach the WebSocket port — defense in depth.
 
 Quick Docker outline (see the
-[relay README](https://github.com/jacobaraujo7/remote_pi/blob/main/relay/README.md#self-hosted-relay-recommended-for-privacy)
+[relay README](https://github.com/jacobaraujo7/pi_tether/blob/main/relay/README.md#self-hosted-relay-recommended-for-privacy)
 for the full setup, environment variables, and reverse-proxy guidance):
 
 ```bash
 docker run -d \
-  --name remote-pi-relay \
+  --name pi-tether-relay \
   -p 3000:3000 \
   --restart unless-stopped \
-  ghcr.io/jacobaraujo7/remote-pi-relay:latest
+  ghcr.io/jacobaraujo7/pi-tether-relay:latest
 ```
 
 Bind the container to your VPN interface, terminate TLS in a reverse proxy,
@@ -318,7 +318,7 @@ and point both your Pi and your phone at the resulting `https://…` URL.
 Once your relay is reachable, tell the extension:
 
 ```text
-/remote-pi relay url https://relay.yourdomain.tld
+/pi-tether relay url https://relay.yourdomain.tld
 ```
 
 The URL **must** be `http://` or `https://` — `ws://` / `wss://` are
@@ -329,18 +329,18 @@ self-hosting docs: paste the URL your reverse proxy exposes.
 This writes `~/.pi/remote/config.json` with `{ "relay": "..." }`. Resolution
 order (highest precedence first):
 
-1. `REMOTE_PI_RELAY` environment variable (CI / one-off overrides)
+1. `PI_TETHER_RELAY` environment variable (CI / one-off overrides)
 2. `~/.pi/remote/config.json`
 3. The built-in default (`https://relay-rp1.jacobmoura.work`)
 
 Verify the active URL and its source with:
 
 ```text
-/remote-pi config
+/pi-tether config
 ```
 
-If you change the URL while connected, run `/remote-pi relay stop` then
-`/remote-pi relay start` (or `/remote-pi relay` to toggle).
+If you change the URL while connected, run `/pi-tether relay stop` then
+`/pi-tether relay start` (or `/pi-tether relay` to toggle).
 
 The mobile app has its own relay-URL setting in its preferences pane — keep
 both pointing at the same relay.
@@ -395,10 +395,10 @@ Useful commands:
 
 | Command | What it does |
 |---|---|
-| `/remote-pi` | Join the local mesh (and start the relay, if enabled) |
-| `/remote-pi peers` | List local + cross-PC mesh peers, grouped by PC |
-| `/remote-pi rename <new>` | Rename this agent in the current session |
-| `/remote-pi stop` | Leave the local mesh and disconnect the relay |
+| `/pi-tether` | Join the local mesh (and start the relay, if enabled) |
+| `/pi-tether peers` | List local + cross-PC mesh peers, grouped by PC |
+| `/pi-tether rename <new>` | Rename this agent in the current session |
+| `/pi-tether stop` | Leave the local mesh and disconnect the relay |
 
 Name collisions inside a session get a numeric suffix automatically
 (`backend`, `backend#2`, `backend#3`). The broker assigns it and returns the
@@ -412,46 +412,46 @@ real name to the peer.
 
 | Command | Description |
 |---|---|
-| `/remote-pi` | Connect (join local mesh + start relay), or run setup on first use |
-| `/remote-pi setup` | Run the setup wizard and update local config |
-| `/remote-pi status` | Show local mesh + relay status |
-| `/remote-pi stop` | Stop everything for **this** terminal (mesh + relay) |
-| `/remote-pi pair` | Show QR code + copy-paste pairing URI for a new mobile device |
-| `/remote-pi devices` | List paired mobile devices (online/offline per device) |
-| `/remote-pi revoke <shortid>` | Revoke a paired device by its shortid |
-| `/remote-pi set-relay <url>` | Persist a new relay URL (http:// or https://) |
-| `/remote-pi relay [start\|stop\|status]` | Relay-only control — leaves local mesh membership untouched (no verb = toggle) |
-| `/remote-pi relay url <url>` | Same as `set-relay` |
-| `/remote-pi config` | Show the effective relay URL and its source (env / config / default) |
+| `/pi-tether` | Connect (join local mesh + start relay), or run setup on first use |
+| `/pi-tether setup` | Run the setup wizard and update local config |
+| `/pi-tether status` | Show local mesh + relay status |
+| `/pi-tether stop` | Stop everything for **this** terminal (mesh + relay) |
+| `/pi-tether pair` | Show QR code + copy-paste pairing URI for a new mobile device |
+| `/pi-tether devices` | List paired mobile devices (online/offline per device) |
+| `/pi-tether revoke <shortid>` | Revoke a paired device by its shortid |
+| `/pi-tether set-relay <url>` | Persist a new relay URL (http:// or https://) |
+| `/pi-tether relay [start\|stop\|status]` | Relay-only control — leaves local mesh membership untouched (no verb = toggle) |
+| `/pi-tether relay url <url>` | Same as `set-relay` |
+| `/pi-tether config` | Show the effective relay URL and its source (env / config / default) |
 
 ### Daemon fleet (one supervisor, N background Pis — see [Daemon mode](#daemon-mode))
 
 | Command | Description |
 |---|---|
-| `/remote-pi create <cwd> [--name X]` | Register a folder as a daemon |
-| `/remote-pi remove <id>` | Unregister a daemon (local config preserved) |
-| `/remote-pi daemons` | List registered daemons + state |
-| `/remote-pi daemon start` | Start every registered daemon |
-| `/remote-pi daemon stop` | Stop every running daemon (`/remote-pi stop` stops only the local terminal) |
-| `/remote-pi daemon restart` | Stop + start all daemons |
-| `/remote-pi daemon status` | Detailed runtime status (pid, uptime, restart count) |
-| `/remote-pi daemon send <id> "<text>"` | Send a prompt to a specific daemon |
-| `/remote-pi cron add <id> "<expr>" "<prompt>"` | Schedule a recurring prompt (`--tz`, `--wake`, `--no-skip-busy`, `--catchup`) |
-| `/remote-pi cron list` | List scheduled jobs (schedule, enabled, next run, last status) |
-| `/remote-pi cron run <jobId>` | Fire a job now (ignores its schedule) |
-| `/remote-pi cron enable\|disable <jobId>` | Toggle a job on/off |
-| `/remote-pi cron remove <jobId>` | Delete a job |
-| `/remote-pi cron log [<jobId>] [--tail N]` | Read the fire/skip audit log |
-| `/remote-pi install` | Install `pi-supervisord` as a system service |
-| `/remote-pi uninstall` | Remove the system service (registry preserved) |
+| `/pi-tether create <cwd> [--name X]` | Register a folder as a daemon |
+| `/pi-tether remove <id>` | Unregister a daemon (local config preserved) |
+| `/pi-tether daemons` | List registered daemons + state |
+| `/pi-tether daemon start` | Start every registered daemon |
+| `/pi-tether daemon stop` | Stop every running daemon (`/pi-tether stop` stops only the local terminal) |
+| `/pi-tether daemon restart` | Stop + start all daemons |
+| `/pi-tether daemon status` | Detailed runtime status (pid, uptime, restart count) |
+| `/pi-tether daemon send <id> "<text>"` | Send a prompt to a specific daemon |
+| `/pi-tether cron add <id> "<expr>" "<prompt>"` | Schedule a recurring prompt (`--tz`, `--wake`, `--no-skip-busy`, `--catchup`) |
+| `/pi-tether cron list` | List scheduled jobs (schedule, enabled, next run, last status) |
+| `/pi-tether cron run <jobId>` | Fire a job now (ignores its schedule) |
+| `/pi-tether cron enable\|disable <jobId>` | Toggle a job on/off |
+| `/pi-tether cron remove <jobId>` | Delete a job |
+| `/pi-tether cron log [<jobId>] [--tail N]` | Read the fire/skip audit log |
+| `/pi-tether install` | Install `pi-supervisord` as a system service |
+| `/pi-tether uninstall` | Remove the system service (registry preserved) |
 
 All commands above work both as Pi slash commands (interactive) and as
-shell-level `remote-pi <subcommand>` when the package is installed
-globally (`npm install -g remote-pi`).
+shell-level `pi-tether <subcommand>` when the package is installed
+globally (`npm install -g pi-tether`).
 
 ### Scheduled prompts (`cron`)
 
-`remote-pi cron` schedules **recurring prompts** to daemons through the
+`pi-tether cron` schedules **recurring prompts** to daemons through the
 supervisor — e.g. a daily "summarise new PRs". Output flows fire-and-forget to
 the mesh/app like any prompt; the cron layer only audits the dispatch.
 
@@ -459,22 +459,22 @@ the mesh/app like any prompt; the cron layer only audits the dispatch.
   field is supported), with an optional IANA timezone via `--tz`:
 
   ```sh
-  remote-pi cron add a1b2c3d4 "0 9 * * *" "Summarise new PRs" --tz America/Sao_Paulo
+  pi-tether cron add a1b2c3d4 "0 9 * * *" "Summarise new PRs" --tz America/Sao_Paulo
   ```
 
 - **Minimum interval is 60s** — more frequent schedules are rejected (guards
   token cost + pileup). A fire is **skipped when the daemon is mid-turn**
   (`--no-skip-busy` to override); `--wake` starts a stopped daemon first;
   `--catchup` runs once on supervisor start if the previous run was missed.
-- **Prerequisite**: the supervisor must run as a service (`remote-pi install`).
+- **Prerequisite**: the supervisor must run as a service (`pi-tether install`).
   Without it there is no scheduler, and `cron` commands say so instead of
   silently pretending to schedule.
 - **Audit**: every fire **and** every skip appends one line to
   `~/.pi/remote/cron.jsonl` with a `result` of `delivered`,
   `woke_and_delivered`, `deliver_failed`, `skipped_busy`, `skipped_down`, or
-  `skipped_disabled` — read it with `remote-pi cron log`.
+  `skipped_disabled` — read it with `pi-tether cron log`.
 
-Step-by-step walkthrough: the [daemon tutorial](https://remote-pi.jacobmoura.work/tutorials/daemon).
+Step-by-step walkthrough: the [daemon tutorial](https://pi-tether.jacobmoura.work/tutorials/daemon).
 
 ### Footer + title
 
@@ -501,21 +501,21 @@ See [`docs/daemon.md`](./docs/daemon.md) for troubleshooting.
 ### One-time setup
 
 ```bash
-# Install the package globally so `remote-pi` and `pi-supervisord`
-# are on your PATH (`pi install npm:remote-pi` alone makes the Pi
+# Install the package globally so `pi-tether` and `pi-supervisord`
+# are on your PATH (`pi install npm:pi-tether` alone makes the Pi
 # extension available but does NOT expose the CLI binaries — see
 # https://docs.npmjs.com/cli/v10/configuring-npm/package-json#bin).
-npm install -g remote-pi
+npm install -g pi-tether
 
 # Install the supervisor as a user-level system service. Linux uses
 # systemd --user; macOS uses launchd LaunchAgent. Both auto-start at
 # login and survive reboots.
-remote-pi install
+pi-tether install
 ```
 
 The `install` command:
-- Writes `~/.config/systemd/user/remote-pi-supervisord.service` (Linux)
-  or `~/Library/LaunchAgents/dev.remotepi.supervisord.plist` (macOS)
+- Writes `~/.config/systemd/user/pi-tether-supervisord.service` (Linux)
+  or `~/Library/LaunchAgents/dev.pitether.supervisord.plist` (macOS)
 - Activates it via `systemctl --user enable --now` or `launchctl bootstrap`
 - The supervisor starts immediately and re-starts on every login
 
@@ -526,25 +526,25 @@ For each agent you want to keep alive 24/7:
 ```bash
 # 1. Configure the agent interactively first (one time).
 cd ~/Movies
-pi                                 # /remote-pi → setup wizard, /remote-pi pair, etc
+pi                                 # /pi-tether → setup wizard, /pi-tether pair, etc
 
 # 2. Promote to a daemon. The id is derived from the cwd
 #    (sha256(realpath)[:8]), stable across machines.
-remote-pi create ~/Movies --name "Video Editor"
+pi-tether create ~/Movies --name "Video Editor"
 # → Daemon registered: id=4e39152d name="Video Editor" cwd=/Users/x/Movies
 
 # 3. Start it (supervisor spawns `pi --mode rpc` for this folder).
-remote-pi daemon start
+pi-tether daemon start
 ```
 
 Now you can:
 
 ```bash
-remote-pi daemons                  # list + state
-remote-pi daemon status            # uptime, pid, restart count
-remote-pi daemon send 4e39152d "Cut the first 30 seconds of latest clip"
-remote-pi daemon stop              # stop all
-remote-pi daemon restart           # restart all
+pi-tether daemons                  # list + state
+pi-tether daemon status            # uptime, pid, restart count
+pi-tether daemon send 4e39152d "Cut the first 30 seconds of latest clip"
+pi-tether daemon stop              # stop all
+pi-tether daemon restart           # restart all
 ```
 
 The agent receives the prompt as if a user typed it; its response flows
@@ -555,8 +555,8 @@ via the local UDS mesh.
 ### Removing or uninstalling
 
 ```bash
-remote-pi remove <id>              # unregister one daemon (config preserved)
-remote-pi uninstall                # remove the supervisor service (registry kept)
+pi-tether remove <id>              # unregister one daemon (config preserved)
+pi-tether uninstall                # remove the supervisor service (registry kept)
 ```
 
 `uninstall` is reversible — re-running `install` later brings every
@@ -567,7 +567,7 @@ registered daemon back. To wipe the registry entirely, `rm
 
 | Platform | Command |
 |---|---|
-| Linux | `journalctl --user -u remote-pi-supervisord -f` |
+| Linux | `journalctl --user -u pi-tether-supervisord -f` |
 | macOS | `tail -f ~/.pi/remote/supervisord.log` |
 
 Each spawned daemon's stderr is forwarded into the supervisor's log
@@ -594,7 +594,7 @@ with a `[<cwd>]` prefix, so a single log stream shows every agent.
 
 | Path | Scope | What's in it |
 |---|---|---|
-| `<cwd>/.pi/remote-pi/config.json` | Per-directory | `agent_name`, `session_name`, `auto_start_relay` |
+| `<cwd>/.pi/pi-tether/config.json` | Per-directory | `agent_name`, `session_name`, `auto_start_relay` |
 | `~/.pi/remote/config.json` | Per-user | `relay` URL |
 | `~/.pi/remote/peers.json` | Per-machine | Paired mobile devices |
 | `~/.pi/remote/sessions/<name>/` | Per-session | Broker socket + `audit.jsonl` |
@@ -603,7 +603,7 @@ with a `[<cwd>]` prefix, so a single log stream shows every agent.
 Override the relay for a single run without persisting:
 
 ```bash
-REMOTE_PI_RELAY=https://staging.example.tld pi
+PI_TETHER_RELAY=https://staging.example.tld pi
 ```
 
 ---
@@ -613,7 +613,7 @@ REMOTE_PI_RELAY=https://staging.example.tld pi
 **Footer says `🟡 relay waiting for pairing` even though I paired a device.**
 The icon reflects whether *any* device has been paired on this machine, not
 whether one is connected right now. If you really have a paired device in
-`/remote-pi devices`, restart Pi — the cache may be stale (fixed in current
+`/pi-tether devices`, restart Pi — the cache may be stale (fixed in current
 release; report a bug if it recurs).
 
 **Mobile app times out connecting.** Verify the same relay URL is configured
@@ -635,24 +635,24 @@ other terminal first.
 ## Branding
 
 Official brand assets live in
-[`/branding`](https://github.com/jacobaraujo7/remote_pi/tree/main/branding) —
+[`/branding`](https://github.com/jacobaraujo7/pi_tether/tree/main/branding) —
 SVG sources for the logo (full, foreground, background, monochrome) plus a
 banner. See the
-[branding README](https://github.com/jacobaraujo7/remote_pi/blob/main/branding/README.md)
+[branding README](https://github.com/jacobaraujo7/pi_tether/blob/main/branding/README.md)
 for palette and export sizes.
 
 <table>
   <tr>
     <td align="center">
-      <img src="https://raw.githubusercontent.com/jacobaraujo7/remote_pi/main/branding/logo-full.svg" width="96" alt="logo-full" /><br/>
+      <img src="https://raw.githubusercontent.com/jacobaraujo7/pi_tether/main/branding/logo-full.svg" width="96" alt="logo-full" /><br/>
       <sub><code>logo-full</code></sub>
     </td>
     <td align="center">
-      <img src="https://raw.githubusercontent.com/jacobaraujo7/remote_pi/main/branding/logo-foreground.svg" width="96" alt="logo-foreground" /><br/>
+      <img src="https://raw.githubusercontent.com/jacobaraujo7/pi_tether/main/branding/logo-foreground.svg" width="96" alt="logo-foreground" /><br/>
       <sub><code>logo-foreground</code></sub>
     </td>
     <td align="center">
-      <img src="https://raw.githubusercontent.com/jacobaraujo7/remote_pi/main/branding/logo-monochrome.svg" width="96" alt="logo-monochrome" /><br/>
+      <img src="https://raw.githubusercontent.com/jacobaraujo7/pi_tether/main/branding/logo-monochrome.svg" width="96" alt="logo-monochrome" /><br/>
       <sub><code>logo-monochrome</code></sub>
     </td>
   </tr>
@@ -662,11 +662,11 @@ for palette and export sizes.
 
 ## Links
 
-- Homepage: <https://remote-pi.jacobmoura.work>
-- Source: <https://github.com/jacobaraujo7/remote_pi>
+- Homepage: <https://pi-tether.jacobmoura.work>
+- Source: <https://github.com/jacobaraujo7/pi_tether>
 - Pi coding agent: <https://github.com/earendil-works/pi>
-- Relay (self-hosting guide): <https://github.com/jacobaraujo7/remote_pi/blob/main/relay/README.md>
-- Issues / bugs: <https://github.com/jacobaraujo7/remote_pi/issues>
+- Relay (self-hosting guide): <https://github.com/jacobaraujo7/pi_tether/blob/main/relay/README.md>
+- Issues / bugs: <https://github.com/jacobaraujo7/pi_tether/issues>
 
 ---
 

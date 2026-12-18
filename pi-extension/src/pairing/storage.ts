@@ -17,15 +17,15 @@ import { canonicalizeEd25519PublicKey } from "../mesh/encoding.js";
  * permissions and the parent dir at `0o700`.
  *
  * **Migration**: previous builds used `keytar` against service
- * `dev.remotepi.mac`. This module reads from the old service if the new
- * service is empty, copies the entry to the new service `dev.remotepi.pi`,
+ * `dev.pitether.mac`. This module reads from the old service if the new
+ * service is empty, copies the entry to the new service `dev.pitether.pi`,
  * and deletes the old one. Both keytar and `@napi-rs/keyring` address the
  * same OS-level credential store on every supported platform, so the read
  * succeeds without keeping the deprecated `keytar` dependency.
  */
 
-const NEW_SERVICE = "dev.remotepi.pi";  // platform-neutral
-const OLD_SERVICE = "dev.remotepi.mac"; // legacy keytar service (pre-2026-05-25)
+const NEW_SERVICE = "dev.pitether.pi";  // platform-neutral
+const OLD_SERVICE = "dev.pitether.mac"; // legacy keytar service (pre-2026-05-25)
 const ACCOUNT = "longterm-ed25519";
 
 /**
@@ -50,7 +50,7 @@ export class KeyringUnavailableError extends Error {
       "Platform keyring is unreadable and no file-backed identity exists. " +
       "Refusing to generate a NEW identity (that would break existing " +
       "pairing). Unlock your keychain / start your secret service and retry. " +
-      "Set REMOTE_PI_ALLOW_FILE_IDENTITY=1 to force a file-backed identity. " +
+      "Set PI_TETHER_ALLOW_FILE_IDENTITY=1 to force a file-backed identity. " +
       `Cause: ${String(cause)}`,
     );
     this.name = "KeyringUnavailableError";
@@ -107,7 +107,7 @@ export interface KeyStoreBackend {
  * a headless / tmux / non-interactive context. A hang never settles, so
  * without this guard the promise never rejects and the retry + file-fallback
  * logic in getOrCreateEd25519Keypair() is unreachable — freezing the entire
- * /remote-pi pair bootstrap. Raising a real error here lets that fallback
+ * /pi-tether pair bootstrap. Raising a real error here lets that fallback
  * chain run as designed.
  */
 const KEYRING_OP_TIMEOUT_MS = 3_000;
@@ -301,7 +301,7 @@ async function _writeKeypairToFile(kp: Ed25519Keypair): Promise<void> {
  * first call. Resolution order:
  *   1. Existing file `~/.pi/remote/identity.json`, if present — it WINS over
  *      the keyring. A file identity is only ever written by the headless/
- *      degraded fallback (step 4) or an explicit `REMOTE_PI_ALLOW_FILE_IDENTITY`
+ *      degraded fallback (step 4) or an explicit `PI_TETHER_ALLOW_FILE_IDENTITY`
  *      opt-in, so its mere presence means this machine established its identity
  *      as a file and the mobile device paired against THAT pubkey. If the
  *      platform keyring later becomes readable (D-Bus/libsecret installed, a
@@ -309,9 +309,9 @@ async function _writeKeypairToFile(kp: Ed25519Keypair): Promise<void> {
  *      it first would mask the file identity — returning a DIFFERENT key, or
  *      (when the keyring is empty) minting a fresh one and persisting it —
  *      silently breaking the existing pairing. So when both exist, file wins.
- *   2. New keyring service `dev.remotepi.pi` (read retried — a transiently
+ *   2. New keyring service `dev.pitether.pi` (read retried — a transiently
  *      locked Keychain throws; we don't treat that as "no key")
- *   3. Old keyring service `dev.remotepi.mac` (migrate → step 2, delete old)
+ *   3. Old keyring service `dev.pitether.mac` (migrate → step 2, delete old)
  *   4. Generate a fresh keypair, BUT only when it's safe to: either both
  *      keyring reads succeeded and returned nothing (genuine first run), or
  *      the keyring is genuinely unavailable on a platform without a core one
@@ -319,7 +319,7 @@ async function _writeKeypairToFile(kp: Ed25519Keypair): Promise<void> {
  *      persistent read failure with no file identity throws
  *      `KeyringUnavailableError` instead of minting a new key — generating
  *      there silently breaks existing pairing (the "lost pairing after idle"
- *      bug). `REMOTE_PI_ALLOW_FILE_IDENTITY=1` opts back into a file identity
+ *      bug). `PI_TETHER_ALLOW_FILE_IDENTITY=1` opts back into a file identity
  *      for headless macOS/Windows hosts.
  *
  * Idempotent: subsequent calls return the same identity. The migration
@@ -330,7 +330,7 @@ export async function getOrCreateEd25519Keypair(): Promise<Ed25519Keypair> {
 
   // ── Path 0: an existing file-backed identity wins ──────────────────────
   // `~/.pi/remote/identity.json` is only ever written by the headless/degraded
-  // fallback below (or an operator who set REMOTE_PI_ALLOW_FILE_IDENTITY=1) —
+  // fallback below (or an operator who set PI_TETHER_ALLOW_FILE_IDENTITY=1) —
   // never on a keyring-backed install. So its presence means THIS machine
   // paired against the file key, and the keyring (readable or not, matching or
   // not) must not be allowed to mask it. Short-circuit before touching the
@@ -397,7 +397,7 @@ export async function getOrCreateEd25519Keypair(): Promise<Ed25519Keypair> {
   //    a week idle, and the new key then masks the real Keychain identity via
   //    the file. So we FAIL LOUD instead, unless the operator explicitly
   //    opts into a file identity.
-  const forceFile = process.env.REMOTE_PI_ALLOW_FILE_IDENTITY === "1";
+  const forceFile = process.env.PI_TETHER_ALLOW_FILE_IDENTITY === "1";
   if (_keyringExpectedAvailable() && !forceFile) {
     throw new KeyringUnavailableError(keyringError);
   }
@@ -428,11 +428,11 @@ export async function getOrCreateEd25519Keypair(): Promise<Ed25519Keypair> {
       // all (typically a Bun-compiled pi). Name it explicitly — the error the
       // loader prints blames npm's optional-dependency bug and sends people off
       // to delete node_modules, which takes their other pi packages with it.
-      ? "[remote-pi] @napi-rs/keyring native binding could not be loaded in this " +
+      ? "[pi-tether] @napi-rs/keyring native binding could not be loaded in this " +
         `runtime; using file-backed identity at ${IDENTITY_FILE} (0600) instead. ` +
         "This is expected on a Bun-built pi. Paired devices keyed to a previous " +
         `keyring identity must be re-paired. ${String(keyringError)}`
-      : "[remote-pi] keyring unavailable; using file-backed identity at " +
+      : "[pi-tether] keyring unavailable; using file-backed identity at " +
         `${IDENTITY_FILE}. ${String(keyringError)}`,
   );
   const fresh = generateEd25519Keypair();

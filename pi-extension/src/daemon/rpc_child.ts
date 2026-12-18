@@ -10,7 +10,7 @@ import { defaultAgentName, loadLocalConfig, type LocalConfig } from "../session/
  * supervisor.
  *
  * Lifecycle:
- *   - `spawn()` boots the child with the daemon's cwd + `REMOTE_PI_DAEMON=1`
+ *   - `spawn()` boots the child with the daemon's cwd + `PI_TETHER_DAEMON=1`
  *     env so the extension knows to skip the interactive wizard.
  *   - `sendPrompt(text)` writes a Pi RPC `prompt` command to stdin.
  *   - The child's stdout (Pi RPC events) is currently consumed line-by-line
@@ -26,17 +26,17 @@ import { defaultAgentName, loadLocalConfig, type LocalConfig } from "../session/
 export interface RpcChildOptions {
   /** Path to the `pi` binary. Defaults to "pi" (must be on PATH). */
   piBin?: string;
-  /** Absolute path to the remote-pi `dist/index.js` to load as -e. */
+  /** Absolute path to the pi-tether `dist/index.js` to load as -e. */
   extensionPath: string;
   /** Working directory for the spawned process. Determines which local
    *  config the extension reads. */
   cwd: string;
   /** Additional env vars merged on top of `process.env` + the mandatory
-   *  `REMOTE_PI_DAEMON=1`. */
+   *  `PI_TETHER_DAEMON=1`. */
   env?: NodeJS.ProcessEnv;
   /**
-   * Daemon config injected into the child via `REMOTE_PI_DIRECT_CONFIG`
-   * (JSON inline) instead of a per-cwd `.pi/remote-pi/config.json` file. The
+   * Daemon config injected into the child via `PI_TETHER_DIRECT_CONFIG`
+   * (JSON inline) instead of a per-cwd `.pi/pi-tether/config.json` file. The
    * supervisor builds this from the registry. When set, the child reads it
    * env-first (see `loadLocalConfig`) and no config file is needed. Also the
    * source of the `--name` for the session. Falls back to the on-disk config
@@ -182,7 +182,7 @@ function parseGetStateResponse(line: string): { id?: string; isStreaming?: boole
  * `--name <sessionName>`, when given, pins the session's display name to the
  * daemon's identity (its `agent_name`) so every restart shows up under the
  * same stable name in the picker/app instead of an auto-generated one. The
- * daemon's name is set at registration (`remote-pi create <cwd> --name "…"`).
+ * daemon's name is set at registration (`pi-tether create <cwd> --name "…"`).
  * Omitted when no name resolves, so the arg list stays minimal.
  *
  * `--approve` is mandatory for a daemon (pi ≥0.79 project trust): RPC mode is
@@ -271,9 +271,9 @@ export class RpcChild extends EventEmitter {
       ...this.opts.env,
       // Mandatory daemon marker — `_cmdRoot` in index.ts can use this to
       // bail early if local config is missing (no wizard in RPC mode).
-      REMOTE_PI_DAEMON: "1",
+      PI_TETHER_DAEMON: "1",
       // Inject the daemon config inline so the child needs no config file.
-      ...(this.opts.config ? { REMOTE_PI_DIRECT_CONFIG: JSON.stringify(this.opts.config) } : {}),
+      ...(this.opts.config ? { PI_TETHER_DIRECT_CONFIG: JSON.stringify(this.opts.config) } : {}),
     };
 
     const child = spawn(piTarget.command, args, {
@@ -292,7 +292,7 @@ export class RpcChild extends EventEmitter {
 
     child.stdout?.on("data", (chunk: Buffer) => this._onStdout(chunk));
     child.stderr?.on("data", (chunk: Buffer) => {
-      // Forward stderr to our own stderr so `journalctl --user -u remote-pi-supervisord`
+      // Forward stderr to our own stderr so `journalctl --user -u pi-tether-supervisord`
       // sees daemon logs (with cwd prefix for disambiguation).
       process.stderr.write(`[${this.opts.cwd}] ${chunk.toString()}`);
     });
@@ -301,7 +301,7 @@ export class RpcChild extends EventEmitter {
       // spawn() itself failed (e.g. `pi` binary not found).
       this._state = "crashed";
       process.stderr.write(
-        `[remote-pi-supervisord] spawn failed for ${this.opts.cwd}: ${String(err)}\n`,
+        `[pi-tether-supervisord] spawn failed for ${this.opts.cwd}: ${String(err)}\n`,
       );
       this.emit("exit", { code: null, signal: null, isCrash: true });
     });

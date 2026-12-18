@@ -10,20 +10,20 @@ import { defaultAgentName } from "../session/local_config.js";
  *
  * Schema rationale (decision Q in plan/26): the registry stores **only**
  * `cwd` per entry. Everything else (agent_name, auto_start_relay, etc.)
- * is the cwd's local config at `<cwd>/.pi/remote-pi/config.json` — single
+ * is the cwd's local config at `<cwd>/.pi/pi-tether/config.json` — single
  * source of truth, no duplication. The daemon `id` is *derived* from cwd
  * via `daemonIdForCwd`, never persisted.
  *
  * Cwds are always normalized to an **absolute realpath** before storage.
- * A user typing `/remote-pi create ~/Movies` or `/remote-pi create .`
- * results in the same entry as `/remote-pi create /Users/x/Movies` — no
+ * A user typing `/pi-tether create ~/Movies` or `/pi-tether create .`
+ * results in the same entry as `/pi-tether create /Users/x/Movies` — no
  * surprise duplicates, symlinks collapse correctly.
  */
 
-/** Resolved at call time so tests can override via `REMOTE_PI_HOME`. The
+/** Resolved at call time so tests can override via `PI_TETHER_HOME`. The
  *  prod path is always `~/.pi/remote/daemons.json`. */
 function registryPathInternal(): string {
-  const root = process.env["REMOTE_PI_HOME"] || homedir();
+  const root = process.env["PI_TETHER_HOME"] || homedir();
   return join(root, ".pi", "remote", "daemons.json");
 }
 
@@ -32,8 +32,8 @@ export interface DaemonEntry {
   cwd: string;
   /**
    * Display name (mesh `agent_name`). Persisted here because the supervisor
-   * now injects the daemon's config via `REMOTE_PI_DIRECT_CONFIG` at spawn
-   * instead of reading a per-cwd `.pi/remote-pi/config.json`. Legacy entries
+   * now injects the daemon's config via `PI_TETHER_DIRECT_CONFIG` at spawn
+   * instead of reading a per-cwd `.pi/pi-tether/config.json`. Legacy entries
    * (cwd only) fall back to `defaultAgentName(cwd)`.
    */
   name?: string;
@@ -48,7 +48,7 @@ export interface DaemonRegistry {
  * components against `process.cwd()`, and runs `realpath` to canonicalize
  * symlinks. Throws if the resulting path doesn't exist on disk.
  *
- * `/remote-pi create` always stores normalized paths so two registrations
+ * `/pi-tether create` always stores normalized paths so two registrations
  * of the same logical folder via different aliases produce a single entry.
  */
 export function normalizeCwd(input: string): string {

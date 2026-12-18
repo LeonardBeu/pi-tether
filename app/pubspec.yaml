@@ -49,8 +49,8 @@ dependencies:
 
   # Owner-key sync (plan 23) — Ed25519 keypair persisted in iCloud
   # Keychain / Android Block Store. Local path dep, not pub.dev.
-  remote_pi_identity:
-    path: packages/remote_pi_identity
+  pi_tether_identity:
+    path: packages/pi_tether_identity
 
   # Plan 24 — HTTP client for the mesh_versions endpoint on the relay.
   dio: ^5.7.0
@@ -77,7 +77,7 @@ dependencies:
   url_launcher: ^6.3.0
 
   # Theme — brand wordmark font (Inter, the wireframe's RP_SANS). Served at
-  # runtime + cached by google_fonts so "Remote Pi" renders identically on
+  # runtime + cached by google_fonts so "Pi Tether" renders identically on
   # iOS and Android without bundling a .ttf. See ui/core/themes/app_typography.
   google_fonts: ^6.2.1
 

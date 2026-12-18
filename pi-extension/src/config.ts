@@ -14,20 +14,20 @@ const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
  */
 export const kDefaultRelayUrl = "https://relay-rp1.jacobmoura.work";
 
-export type RemotePiConfig = { relay?: string };
+export type PiTetherConfig = { relay?: string };
 
-export function loadConfig(): RemotePiConfig {
+export function loadConfig(): PiTetherConfig {
   try {
     const raw = fs.readFileSync(CONFIG_FILE, "utf8");
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object") return {};
-    return parsed as RemotePiConfig;
+    return parsed as PiTetherConfig;
   } catch {
     return {};
   }
 }
 
-export function saveConfig(patch: Partial<RemotePiConfig>): void {
+export function saveConfig(patch: Partial<PiTetherConfig>): void {
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
   const current = loadConfig();
   const next = { ...current, ...patch };
@@ -40,8 +40,8 @@ export type RelayResolution = { url: string; source: "env" | "config" | "default
  * Resolves the effective relay URL in **canonical http(s):// form**.
  *
  * Precedence:
- *   1. `REMOTE_PI_RELAY` env var (ops/CI escape hatch)
- *   2. `~/.pi/remote/config.json` `relay` field (set via /remote-pi set-relay)
+ *   1. `PI_TETHER_RELAY` env var (ops/CI escape hatch)
+ *   2. `~/.pi/remote/config.json` `relay` field (set via /pi-tether set-relay)
  *   3. `kDefaultRelayUrl` (community default)
  *
  * Any ws(s):// values found (legacy configs or env overrides) are coerced
@@ -49,7 +49,7 @@ export type RelayResolution = { url: string; source: "env" | "config" | "default
  * http(s)://, and the transport layer converts to ws(s):// at WS-open time.
  */
 export function resolveRelayUrl(): RelayResolution {
-  const env = process.env["REMOTE_PI_RELAY"];
+  const env = process.env["PI_TETHER_RELAY"];
   if (env && env.length > 0) return { url: toHttpUrl(env), source: "env" };
   const cfg = loadConfig();
   if (cfg.relay && cfg.relay.length > 0) return { url: toHttpUrl(cfg.relay), source: "config" };
@@ -57,8 +57,8 @@ export function resolveRelayUrl(): RelayResolution {
 }
 
 /**
- * Strict validator for **user-provided** relay URLs (via `/remote-pi
- * set-relay` or `/remote-pi relay url`).
+ * Strict validator for **user-provided** relay URLs (via `/pi-tether
+ * set-relay` or `/pi-tether relay url`).
  *
  * Only accepts `http://` and `https://`. `ws://`/`wss://` are deliberately
  * **rejected** — the canonical form stored in config is http(s):// and the

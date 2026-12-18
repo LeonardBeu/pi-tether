@@ -78,7 +78,7 @@ void main() {
         room: const RoomInfo(
           roomId: 'r1',
           startedAt: 1,
-          cwd: '/Users/jacob/projects/remote_pi/app',
+          cwd: '/Users/jacob/projects/pi_tether/app',
         ),
       );
       expect(cwdRoom.displayName, 'app');

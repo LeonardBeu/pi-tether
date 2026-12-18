@@ -1,4 +1,4 @@
-package work.jacobmoura.remotepi
+package work.jacobmoura.pitether
 
 import io.flutter.embedding.android.FlutterActivity
 

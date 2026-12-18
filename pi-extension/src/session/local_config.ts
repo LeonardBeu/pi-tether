@@ -1,22 +1,22 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-const LOCAL_DIR = ".pi/remote-pi";
+const LOCAL_DIR = ".pi/pi-tether";
 const LOCAL_FILE = "config.json";
 
 /**
  * Escape hatch: when set, carries the WHOLE local config as inline JSON,
  * bypassing the on-disk `config.json`. For CI/ops/daemons that inject config
- * via env instead of writing a file — mirrors `REMOTE_PI_RELAY` for the relay
+ * via env instead of writing a file — mirrors `PI_TETHER_RELAY` for the relay
  * URL. Takes precedence over the file; an unset/empty/unparseable value falls
  * back to the file (never fatal).
  */
-const DIRECT_CONFIG_ENV = "REMOTE_PI_DIRECT_CONFIG";
+const DIRECT_CONFIG_ENV = "PI_TETHER_DIRECT_CONFIG";
 
 export interface LocalConfig {
   agent_name?: string;
   /**
-   * If true (default), `/remote-pi` with no args auto-joins the local UDS
+   * If true (default), `/pi-tether` with no args auto-joins the local UDS
    * mesh and starts the relay on a fresh terminal. The field name is
    * historical (plano 21); the UX wording was reworked to "use the relay
    * on this terminal to connect to the remote mesh (mobile + PCs)". Legacy
@@ -100,7 +100,7 @@ function parseLocalConfig(raw: string): LocalConfig | null {
   return cfg;
 }
 
-/** Inline config from `REMOTE_PI_DIRECT_CONFIG`, when set + parseable; else null. */
+/** Inline config from `PI_TETHER_DIRECT_CONFIG`, when set + parseable; else null. */
 function directConfig(): LocalConfig | null {
   const raw = process.env[DIRECT_CONFIG_ENV];
   if (!raw || raw.trim().length === 0) return null;
@@ -109,14 +109,14 @@ function directConfig(): LocalConfig | null {
 
 /**
  * True when a local config is available for this cwd — either inline via
- * `REMOTE_PI_DIRECT_CONFIG` or as `<cwd>/.pi/remote-pi/config.json` on disk.
+ * `PI_TETHER_DIRECT_CONFIG` or as `<cwd>/.pi/pi-tether/config.json` on disk.
  */
 export function localConfigExists(cwd: string): boolean {
   return directConfig() !== null || existsSync(pathFor(cwd));
 }
 
 export function loadLocalConfig(cwd: string): LocalConfig {
-  // Precedence: inline `REMOTE_PI_DIRECT_CONFIG` env wins over the file. An
+  // Precedence: inline `PI_TETHER_DIRECT_CONFIG` env wins over the file. An
   // unset/empty/malformed env falls through to the on-disk config.json.
   const direct = directConfig();
   if (direct) return direct;
@@ -151,7 +151,7 @@ export function saveLocalConfig(cwd: string, patch: Partial<LocalConfig>): void 
     writeFileSync(p, JSON.stringify(next, null, 2));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.warn(`[remote-pi] could not persist local config ${p}: ${message}`);
+    console.warn(`[pi-tether] could not persist local config ${p}: ${message}`);
   }
 }
 

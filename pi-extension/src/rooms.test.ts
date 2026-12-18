@@ -25,7 +25,7 @@ describe("roomIdForCwd", () => {
 
   test("realpath: symlinks resolve to the same id", () => {
     // Real fs setup: dir + symlink → dir. Both must produce identical ids.
-    const tmp = mkdtempSync(join(tmpdir(), "remote-pi-rooms-"));
+    const tmp = mkdtempSync(join(tmpdir(), "pi-tether-rooms-"));
     const real = join(tmp, "real");
     mkdirSync(real);
     writeFileSync(join(real, "marker"), "x");
@@ -68,7 +68,7 @@ describe("roomIdFor (plan/41 — App↔Pi room per (cwd, name))", () => {
   });
 
   test("realpath: a symlinked cwd yields the SAME name-scoped id as the real dir", () => {
-    const tmp = mkdtempSync(join(tmpdir(), "remote-pi-rooms41-"));
+    const tmp = mkdtempSync(join(tmpdir(), "pi-tether-rooms41-"));
     const real = join(tmp, "real");
     mkdirSync(real);
     writeFileSync(join(real, "marker"), "x");

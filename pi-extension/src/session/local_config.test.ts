@@ -4,20 +4,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadLocalConfig, localConfigExists, saveLocalConfig } from "./local_config.js";
 
-const ENV = "REMOTE_PI_DIRECT_CONFIG";
+const ENV = "PI_TETHER_DIRECT_CONFIG";
 
 function makeCwd(): string {
   return mkdtempSync(join(tmpdir(), "rp-localcfg-"));
 }
 
-/** Write a config.json into <cwd>/.pi/remote-pi/. */
+/** Write a config.json into <cwd>/.pi/pi-tether/. */
 function writeFileConfig(cwd: string, obj: unknown): void {
-  const dir = join(cwd, ".pi", "remote-pi");
+  const dir = join(cwd, ".pi", "pi-tether");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "config.json"), JSON.stringify(obj));
 }
 
-describe("loadLocalConfig — file vs REMOTE_PI_DIRECT_CONFIG", () => {
+describe("loadLocalConfig — file vs PI_TETHER_DIRECT_CONFIG", () => {
   let cwd: string;
 
   beforeEach(() => {

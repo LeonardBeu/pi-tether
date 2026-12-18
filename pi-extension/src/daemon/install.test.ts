@@ -13,7 +13,7 @@ import {
   detectPlatform,
   findNodeBinary,
   findSupervisorScript,
-  findRemotePiScript,
+  findPiTetherScript,
   findTemplate,
   isOnPath,
   launchdPlistPath,
@@ -70,7 +70,7 @@ describe("findTemplate", () => {
     expect(p.endsWith("launchd.plist.template")).toBe(true);
     const content = readFileSync(p, "utf8");
     expect(content).toContain("<key>Label</key>");
-    expect(content).toContain("dev.remotepi.supervisord");
+    expect(content).toContain("dev.pitether.supervisord");
     expect(content).toContain("{NODE}");
     expect(content).toContain("{SUPERVISOR}");
   });
@@ -115,7 +115,7 @@ describe("renderTemplate", () => {
     home: "/Users/x",
     user: "jacob",
     path: "/usr/local/bin:/usr/bin:/bin",
-    vbs: "/Users/x/.pi/remote/RemotePiSupervisorLauncher.vbs",
+    vbs: "/Users/x/.pi/remote/PiTetherSupervisorLauncher.vbs",
     logPath: "/Users/x/.pi/remote/supervisord.log",
   };
 
@@ -182,8 +182,8 @@ describe("vbsLauncherPath", () => {
   test("is absolute and ends with the launcher .vbs under ~/.pi/remote", () => {
     const p = vbsLauncherPath();
     expect(isAbsolute(p)).toBe(true);
-    expect(p.endsWith("RemotePiSupervisorLauncher.vbs")).toBe(true);
-    expect(p.endsWith(join(".pi", "remote", "RemotePiSupervisorLauncher.vbs"))).toBe(true);
+    expect(p.endsWith("PiTetherSupervisorLauncher.vbs")).toBe(true);
+    expect(p.endsWith(join(".pi", "remote", "PiTetherSupervisorLauncher.vbs"))).toBe(true);
   });
 });
 
@@ -200,17 +200,17 @@ describe("buildElevatedCmd", () => {
   test("redirects schtasks lines to the log but leaves control-flow bare", () => {
     const out = buildElevatedCmd(
       [
-        "schtasks /End /TN RemotePiSupervisor",
-        "schtasks /Create /XML \"x.xml\" /TN RemotePiSupervisor /F",
+        "schtasks /End /TN PiTetherSupervisor",
+        "schtasks /Create /XML \"x.xml\" /TN PiTetherSupervisor /F",
         "if errorlevel 1 exit /b 1",
-        "schtasks /Run /TN RemotePiSupervisor",
+        "schtasks /Run /TN PiTetherSupervisor",
       ],
       "C:\\Temp\\out.log",
     );
     expect(out.startsWith("@echo off\r\n")).toBe(true);
     // schtasks lines get the redirect…
-    expect(out).toContain('schtasks /End /TN RemotePiSupervisor >> "C:\\Temp\\out.log" 2>&1');
-    expect(out).toContain('schtasks /Run /TN RemotePiSupervisor >> "C:\\Temp\\out.log" 2>&1');
+    expect(out).toContain('schtasks /End /TN PiTetherSupervisor >> "C:\\Temp\\out.log" 2>&1');
+    expect(out).toContain('schtasks /Run /TN PiTetherSupervisor >> "C:\\Temp\\out.log" 2>&1');
     // …control flow does NOT (redirecting it would swallow the exit code).
     expect(out).toContain("if errorlevel 1 exit /b 1\r\n");
     expect(out).not.toContain('exit /b 1 >> ');
@@ -220,11 +220,11 @@ describe("buildElevatedCmd", () => {
 // systemd/launchd paths are POSIX-only (Windows uses Task Scheduler — plan/40).
 describe.skipIf(posixOnly)("paths", () => {
   test("systemdUnitPath lives under ~/.config/systemd/user/", () => {
-    expect(systemdUnitPath()).toMatch(/\.config\/systemd\/user\/remote-pi-supervisord\.service$/);
+    expect(systemdUnitPath()).toMatch(/\.config\/systemd\/user\/pi-tether-supervisord\.service$/);
   });
 
   test("launchdPlistPath lives under ~/Library/LaunchAgents/", () => {
-    expect(launchdPlistPath()).toMatch(/Library\/LaunchAgents\/dev\.remotepi\.supervisord\.plist$/);
+    expect(launchdPlistPath()).toMatch(/Library\/LaunchAgents\/dev\.pitether\.supervisord\.plist$/);
   });
 });
 
@@ -241,9 +241,9 @@ describe("defaultRenderVars", () => {
 
 // ── CLI bin linking (plan/27) ────────────────────────────────────────────────
 
-describe("findRemotePiScript", () => {
+describe("findPiTetherScript", () => {
   test("resolves to dist/index.js sibling of supervisord", () => {
-    const p = findRemotePiScript();
+    const p = findPiTetherScript();
     expect(basename(p)).toBe("index.js");
     // Same dist root as supervisord: dirname(index.js) === dirname(dist/bin).
     expect(dirname(p)).toBe(dirname(dirname(findSupervisorScript())));
@@ -295,7 +295,7 @@ describe.skipIf(posixOnly)("linkCliBinaries / unlinkCliBinaries", () => {
     expect(result.links).toHaveLength(2);
 
     const names = result.links.map((l) => l.name).sort();
-    expect(names).toEqual(["pi-supervisord", "remote-pi"]);
+    expect(names).toEqual(["pi-supervisord", "pi-tether"]);
 
     for (const link of result.links) {
       expect(lstatSync(link.path).isSymbolicLink()).toBe(true);
@@ -317,13 +317,13 @@ describe.skipIf(posixOnly)("linkCliBinaries / unlinkCliBinaries", () => {
     const binDir = join(tmpHome, ".local", "bin");
     mkdirSync(binDir, { recursive: true });
     // Write a fake stale symlink first
-    const stale = join(binDir, "remote-pi");
+    const stale = join(binDir, "pi-tether");
     writeFileSync(join(tmpHome, "fake-old.js"), "// old\n");
     require("node:fs").symlinkSync(join(tmpHome, "fake-old.js"), stale);
     expect(readlinkSync(stale)).toBe(join(tmpHome, "fake-old.js"));
 
     const result = linkCliBinaries(tmpHome, fakePaths);
-    const pi = result.links.find((l) => l.name === "remote-pi")!;
+    const pi = result.links.find((l) => l.name === "pi-tether")!;
     expect(readlinkSync(pi.path)).toBe(pi.target);
     expect(readlinkSync(pi.path)).not.toBe(join(tmpHome, "fake-old.js"));
   });
@@ -386,11 +386,11 @@ describe.skipIf(!posixOnly)("linkCliBinaries / unlinkCliBinaries (Windows .cmd s
     rmSync(tmpHome, { recursive: true, force: true });
   });
 
-  test("link writes remote-pi.cmd + pi-supervisord.cmd pointing at node + targets", () => {
+  test("link writes pi-tether.cmd + pi-supervisord.cmd pointing at node + targets", () => {
     const result = linkCliBinaries(tmpHome, fakePaths, { node, mutatePath: false });
     expect(result.binDir).toBe(join(tmpHome, ".local", "bin"));
     const names = result.links.map((l) => l.name).sort();
-    expect(names).toEqual(["pi-supervisord.cmd", "remote-pi.cmd"]);
+    expect(names).toEqual(["pi-supervisord.cmd", "pi-tether.cmd"]);
     for (const link of result.links) {
       expect(existsSync(link.path)).toBe(true);
       const content = readFileSync(link.path, "utf8");

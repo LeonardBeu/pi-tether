@@ -80,8 +80,8 @@ class InMemoryBackend implements KeyStoreBackend {
   }
 }
 
-const NEW_SERVICE = "dev.remotepi.pi";
-const OLD_SERVICE = "dev.remotepi.mac";
+const NEW_SERVICE = "dev.pitether.pi";
+const OLD_SERVICE = "dev.pitether.mac";
 const ACCOUNT = "longterm-ed25519";
 
 beforeEach(async () => {
@@ -103,7 +103,7 @@ afterEach(() => {
   _setKeyringExpectedForTest(null);
   _setKeyringRetryForTest(null);
   _setNativeBindingErrorForTest(null);
-  delete process.env.REMOTE_PI_ALLOW_FILE_IDENTITY;
+  delete process.env.PI_TETHER_ALLOW_FILE_IDENTITY;
   vi.restoreAllMocks();
 });
 
@@ -342,12 +342,12 @@ describe("getOrCreateEd25519Keypair — locked keyring does NOT regenerate", () 
     );
   });
 
-  test("REMOTE_PI_ALLOW_FILE_IDENTITY=1 opts into file identity even on a core-keyring platform", async () => {
+  test("PI_TETHER_ALLOW_FILE_IDENTITY=1 opts into file identity even on a core-keyring platform", async () => {
     const backend = new InMemoryBackend();
     backend.failAll("read");
     _setKeyStoreBackendForTest(backend);
     _setKeyringExpectedForTest(true);
-    process.env.REMOTE_PI_ALLOW_FILE_IDENTITY = "1";
+    process.env.PI_TETHER_ALLOW_FILE_IDENTITY = "1";
 
     const kp = await getOrCreateEd25519Keypair();
     expect(kp.publicKey.length).toBe(32);
@@ -379,13 +379,13 @@ describe("getOrCreateEd25519Keypair — paired devices block identity minting", 
     expect(existsSync(_IDENTITY_FILE_FOR_TEST)).toBe(false);
   });
 
-  test("REMOTE_PI_ALLOW_FILE_IDENTITY=1 still opts out of the guard", async () => {
+  test("PI_TETHER_ALLOW_FILE_IDENTITY=1 still opts out of the guard", async () => {
     seedPairedDevice();
     const backend = new InMemoryBackend();
     backend.failAll("read");
     _setKeyStoreBackendForTest(backend);
     _setKeyringExpectedForTest(false);
-    process.env.REMOTE_PI_ALLOW_FILE_IDENTITY = "1";
+    process.env.PI_TETHER_ALLOW_FILE_IDENTITY = "1";
 
     const kp = await getOrCreateEd25519Keypair();
     expect(kp.publicKey).toHaveLength(32);

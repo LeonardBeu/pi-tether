@@ -22,11 +22,11 @@ let testHome: string;
 
 beforeEach(() => {
   testHome = mkdtempSync("/tmp/rp-cwdlock-");
-  process.env["REMOTE_PI_HOME"] = testHome;
+  process.env["PI_TETHER_HOME"] = testHome;
 });
 
 afterEach(() => {
-  delete process.env["REMOTE_PI_HOME"];
+  delete process.env["PI_TETHER_HOME"];
   try { rmSync(testHome, { recursive: true, force: true }); } catch { /* best-effort */ }
 });
 
@@ -83,7 +83,7 @@ describe("acquireCwdLock", () => {
   // path via real broker crashes in `src/session/leader_election.test.ts`)
   // to cover the OS primitive, and trust that `acquireCwdLock` composes
   // it correctly. Manual repro: `kill -9` a Pi process holding the lock,
-  // then run `/remote-pi` again — acquires cleanly.
+  // then run `/pi-tether` again — acquires cleanly.
 
   test("same cwd, DIFFERENT names → independent locks (multi-agent per folder)", async () => {
     const cwd = tmpCwd();

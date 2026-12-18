@@ -11,7 +11,7 @@ import { getSupervisorSockPath } from "./supervisor.js";
 import { usesNamedPipe } from "../session/ipc.js";
 
 /**
- * Tiny client for the `remote-pi` CLI to call the supervisor over the
+ * Tiny client for the `pi-tether` CLI to call the supervisor over the
  * `~/.pi/remote/supervisor.sock` UDS.
  *
  * Each call opens a fresh connection, sends one request line, reads one
@@ -20,7 +20,7 @@ import { usesNamedPipe } from "../session/ipc.js";
  *
  * `SupervisorOfflineError` is the common error: thrown when the socket
  * file is missing OR the connect fails (no listener). The CLI handler
- * formats it as a friendly "Run `remote-pi install` first" message.
+ * formats it as a friendly "Run `pi-tether install` first" message.
  */
 
 const CONNECT_TIMEOUT_MS = 1000;
@@ -30,7 +30,7 @@ export class SupervisorOfflineError extends Error {
   constructor(public readonly sockPath: string) {
     super(
       `Supervisor is not running. UDS not responding at ${sockPath}.\n` +
-      "Run `remote-pi install` to set it up, or start it manually with `pi-supervisord`.",
+      "Run `pi-tether install` to set it up, or start it manually with `pi-supervisord`.",
     );
     this.name = "SupervisorOfflineError";
   }
@@ -64,7 +64,7 @@ export async function callSupervisor<Op extends ControlRequest["op"]>(
   }
 }
 
-/** Returns true when the supervisor is reachable. Used by `/remote-pi
+/** Returns true when the supervisor is reachable. Used by `/pi-tether
  *  daemons` to decide whether to query runtime state or fall back to
  *  registry-only listing. */
 export async function supervisorOnline(): Promise<boolean> {

@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * pi-extension — remote-pi slash commands + AgentBridge wiring
+ * pi-extension — pi-tether slash commands + AgentBridge wiring
  *
  * Exported as ExtensionFactory (default export) to be loaded by Pi SDK:
  *   pi -e $(pwd)/dist/index.js
  *
  * State machine:  idle → started → paired
- *   /remote-pi start   connects to relay (idle → started)
- *   /remote-pi pair    shows QR for new peers (started, async → paired via auto-listener)
- *   /remote-pi stop    closes everything (any → idle)
+ *   /pi-tether start   connects to relay (idle → started)
+ *   /pi-tether pair    shows QR for new peers (started, async → paired via auto-listener)
+ *   /pi-tether stop    closes everything (any → idle)
  *
  * Pairing (post plano 06 — sem Noise XX):
  *   App envia inner `pair_request` (id, token, device_name) sobre canal opaco.
@@ -144,7 +144,7 @@ let _relay: RelayClient | null = null;
 /** Relay connectivity as seen by an RPC client (Cockpit). Derived from
  *  `_state` + `_relay`: "disconnected" = relay off (idle); "connected" = live
  *  WS; "reconnecting" = was on, WS dropped, retrying. Surfaced via the
- *  `remote-pi:relay-state` custom message (see `_emitRelayState`). */
+ *  `pi-tether:relay-state` custom message (see `_emitRelayState`). */
 export type RelayConnectivity = "connected" | "reconnecting" | "disconnected";
 
 /** Last `RelayConnectivity` emitted, for change-dedup. Starts "disconnected"
@@ -156,7 +156,7 @@ let _lastRelayStatus: RelayConnectivity | null = null;
  *  and swallows it (`action:"handled"`) so it never becomes an LLM turn or a
  *  transcript entry. Starts with NUL so it can't collide with real user input
  *  and doesn't begin with "/" (which would route to the command parser). */
-export const CTRL_PREFIX = "\x00remote-pi-ctrl:";
+export const CTRL_PREFIX = "\x00pi-tether-ctrl:";
 let _relayUrl: string | null = null;  // URL used by current _relay connection
 /**
  * Owners currently connected via the relay. Key = app peer pubkey (Ed25519,
@@ -168,12 +168,12 @@ let _relayUrl: string | null = null;  // URL used by current _relay connection
  *     `_detachPeerChannel` (or `_goIdle` for the bulk teardown). Don't mutate
  *     directly elsewhere — those helpers keep the footer/log/state in sync.
  *   - `paired` UX state is `_activePeers.size > 0`. The footer and the
- *     `/remote-pi status` output both derive from this.
+ *     `/pi-tether status` output both derive from this.
  */
 const _activePeers = new Map<string, PlainPeerChannel>();
 let _peerShort = "";  // shortid of the most recently attached peer (UX hint only)
 
-const REMOTE_PI_RECEIVED_IMAGE_TYPE = "remote-pi:received-image";
+const PI_TETHER_RECEIVED_IMAGE_TYPE = "pi-tether:received-image";
 const RECEIVED_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 
 type ReceivedImageDetails = {
@@ -248,8 +248,8 @@ let _disposed = false;
 // True once the auto-init has run on the first session_start for this
 // process. Prevents re-running on session replacements (those re-init via
 // the _disposed re-arm path above). The session_start handler below auto-starts
-// remote-pi for ANY session whose local config has auto_start_relay (default
-// true) — interactive AND daemon — instead of only REMOTE_PI_DAEMON=1.
+// pi-tether for ANY session whose local config has auto_start_relay (default
+// true) — interactive AND daemon — instead of only PI_TETHER_DAEMON=1.
 let _autoInited = false;
 
 // Cached state of global pairings (`peers.json`). Pairing is per-machine, so a
@@ -419,7 +419,7 @@ function _sendReceivedImagePreviewNow(details: ReceivedImageDetails): void {
   if (!_pi) return;
   try {
     _pi.sendMessage<ReceivedImageDetails>({
-      customType: REMOTE_PI_RECEIVED_IMAGE_TYPE,
+      customType: PI_TETHER_RECEIVED_IMAGE_TYPE,
       content: "",
       display: true,
       details,
@@ -462,7 +462,7 @@ async function _collectReceivedImagePreviews(msg: ClientUserMessage): Promise<Re
     const mime = typeof image?.mime === "string" ? image.mime : "unknown";
 
     if (!image || typeof image.data !== "string") {
-      console.error(`[remote-pi] malformed image in message ${msg.id} index=${i}`);
+      console.error(`[pi-tether] malformed image in message ${msg.id} index=${i}`);
       previews.push({
         messageId: msg.id,
         index: i,
@@ -476,7 +476,7 @@ async function _collectReceivedImagePreviews(msg: ClientUserMessage): Promise<Re
 
     const decoded = _decodeImagePayload(image.data, image.mime);
     if (!decoded.ok) {
-      console.error(`[remote-pi] skipped image id=${msg.id} index=${i}: ${decoded.reason}`);
+      console.error(`[pi-tether] skipped image id=${msg.id} index=${i}: ${decoded.reason}`);
       previews.push({
         messageId: msg.id,
         index: i,
@@ -490,7 +490,7 @@ async function _collectReceivedImagePreviews(msg: ClientUserMessage): Promise<Re
 
     const ext = _imageExtension(image.mime);
     if (!ext) {
-      console.error(`[remote-pi] unsupported image mime in message ${msg.id} index=${i}: ${image.mime}`);
+      console.error(`[pi-tether] unsupported image mime in message ${msg.id} index=${i}: ${image.mime}`);
       previews.push({
         messageId: msg.id,
         index: i,
@@ -529,7 +529,7 @@ async function _collectReceivedImagePreviews(msg: ClientUserMessage): Promise<Re
       });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      console.error(`[remote-pi] failed saving image id=${msg.id} index=${i}: ${detail}`);
+      console.error(`[pi-tether] failed saving image id=${msg.id} index=${i}: ${detail}`);
       previews.push({
         messageId: msg.id,
         index: i,
@@ -555,7 +555,7 @@ async function _emitReceivedImagePreviews(
 
 function _registerReceivedImageRenderer(pi: ExtensionAPI): void {
   pi.registerMessageRenderer<ReceivedImageDetails>(
-    REMOTE_PI_RECEIVED_IMAGE_TYPE,
+    PI_TETHER_RECEIVED_IMAGE_TYPE,
     (message, _options, theme) => {
       const details = (message.details ?? {}) as Partial<ReceivedImageDetails>;
       const path = typeof details.path === "string" ? details.path : "";
@@ -612,7 +612,7 @@ function _isReceivedImageContextMessage(message: unknown): boolean {
   return typeof message === "object"
     && message !== null
     && (message as { role?: unknown }).role === "custom"
-    && (message as { customType?: unknown }).customType === REMOTE_PI_RECEIVED_IMAGE_TYPE;
+    && (message as { customType?: unknown }).customType === PI_TETHER_RECEIVED_IMAGE_TYPE;
 }
 
 /**
@@ -629,7 +629,7 @@ function _isReceivedImageContextMessage(message: unknown): boolean {
  * any other RPC client still read them off the stream), the LLM just never sees
  * them. Keyed on `display === false` rather than a customType allowlist, so any
  * pure-data event we add later is covered by construction. Events meant for the
- * human (`remote-pi:mesh-message`, `remote-pi:mesh-revoked`, …) set
+ * human (`pi-tether:mesh-message`, `pi-tether:mesh-revoked`, …) set
  * `display: true` and pass through untouched.
  */
 function _isPureDataContextMessage(message: unknown): boolean {
@@ -637,7 +637,7 @@ function _isPureDataContextMessage(message: unknown): boolean {
   const m = message as { role?: unknown; customType?: unknown; display?: unknown };
   return m.role === "custom"
     && typeof m.customType === "string"
-    && m.customType.startsWith("remote-pi:")
+    && m.customType.startsWith("pi-tether:")
     && m.display === false;
 }
 
@@ -685,7 +685,7 @@ async function _deliverImageUserMessage(
       await _emitReceivedImagePreviews(msg, previewDelivery);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      console.error(`[remote-pi] failed emitting image preview id=${msg.id}: ${detail}`);
+      console.error(`[pi-tether] failed emitting image preview id=${msg.id}: ${detail}`);
     }
   };
   if (previewDelivery === "immediate") {
@@ -751,7 +751,7 @@ function _attachBridgeIfReady(): void {
  * Prefer an explicit ctx, then the always-fresh session_start ctx, then the
  * last command ctx. Relay/async paths must not rely on `_lastCtx` alone —
  * the SDK marks captured command ctxs stale after session replacement.
- * @see https://github.com/jacobaraujo7/remote_pi/issues/55
+ * @see https://github.com/jacobaraujo7/pi_tether/issues/55
  */
 function _liveCtx(
   preferred?: { ui?: unknown } | null,
@@ -812,7 +812,7 @@ function _refreshFooter(ctx?: { ui?: { setStatus?: unknown; setTitle?: unknown }
       relayOn: _state !== "idle",
       // `devicePaired` now reflects "any owner currently attached" — picks one
       // shortid representatively (multi-owner UX detail surfaces in the
-      // `/remote-pi status` line, not the footer slot).
+      // `/pi-tether status` line, not the footer slot).
       devicePaired: _anyPeerActive() ? _peerShort : undefined,
       hasPairings: _hasGlobalPairings,
       agentName: _meshNode?.name(),
@@ -826,7 +826,7 @@ function _refreshFooter(ctx?: { ui?: { setStatus?: unknown; setTitle?: unknown }
   }
 }
 
-// Epoch ms when the state machine entered 'started' (last /remote-pi start).
+// Epoch ms when the state machine entered 'started' (last /pi-tether start).
 // Used by session_sync to let the app detect Pi restarts (and force a full
 // replay). Cleared on _goIdle.
 let _sessionStartedAt: number | null = null;
@@ -963,7 +963,7 @@ function _maybeDrainQueuedItem(): void {
 
 /** Test-only override of the message buffer. */
 /**
- * Test-only: emulate what `/remote-pi` does on the returning-user path
+ * Test-only: emulate what `/pi-tether` does on the returning-user path
  * (join the local mesh, then start the relay) without touching the FS for
  * a `localConfigExists()` lookup. Lets tests bring the relay up without
  * mocking the wizard or the local config storage.
@@ -978,7 +978,7 @@ export async function _connectForTest(ctx: unknown): Promise<void> {
   await _cmdStart(real);
 }
 
-/** Test-only: tear everything down (mirrors `/remote-pi stop`). */
+/** Test-only: tear everything down (mirrors `/pi-tether stop`). */
 export async function _stopForTest(ctx: unknown): Promise<void> {
   await _cmdStop(ctx as Parameters<typeof _cmdStop>[0]);
 }
@@ -1015,7 +1015,7 @@ export function _resetCwdLockForTest(): void {
 
 /**
  * Test-only: relay-only startup, no UDS mesh join. Replaces the old
- * `remote-pi relay start` handler that some tests captured to bring up
+ * `pi-tether relay start` handler that some tests captured to bring up
  * the relay in isolation (e.g. ping/pong tests that don't care about the
  * agent-network broker).
  */
@@ -1119,9 +1119,9 @@ let _selfRevokeEpoch = 0;
 let _selfRevokeTopologyReadyEpoch = -1;
 let _selfRevokeTopology: MeshTopologySnapshot | null = null;
 
-// Per-cwd lock acquired by the first `/remote-pi` invocation in this
+// Per-cwd lock acquired by the first `/pi-tether` invocation in this
 // process. Holds the UDS socket open until the process exits (OS auto-
-// releases on crash too). Stays held across `/remote-pi stop` cycles —
+// releases on crash too). Stays held across `/pi-tether stop` cycles —
 // only released when the Node process itself dies.
 let _cwdLock: AcquiredLock | null = null;
 // Effective mesh name this instance locked. Equals the configured/derived name,
@@ -1133,13 +1133,13 @@ let _lockedName: string | null = null;
 
 // ── Session sync limit (mirror cache cap) ─────────────────────────────────────
 //
-// Configurable via REMOTE_PI_SYNC_LIMIT env var (positive int, default 30).
-// Read on every session_sync so QA can `export REMOTE_PI_SYNC_LIMIT=N` between
+// Configurable via PI_TETHER_SYNC_LIMIT env var (positive int, default 30).
+// Read on every session_sync so QA can `export PI_TETHER_SYNC_LIMIT=N` between
 // runs without restarting the extension. The value is also clamped against
 // the client-provided `limit` (server is authoritative).
 const SYNC_LIMIT_DEFAULT = 30;
 function _getSyncLimit(): number {
-  const raw = process.env["REMOTE_PI_SYNC_LIMIT"];
+  const raw = process.env["PI_TETHER_SYNC_LIMIT"];
   const parsed = raw ? parseInt(raw, 10) : NaN;
   return Number.isFinite(parsed) && parsed > 0 ? parsed : SYNC_LIMIT_DEFAULT;
 }
@@ -1157,7 +1157,7 @@ let _relayLifecycleGeneration = 0;
 // those generations. Stop/off/session replacement advance this separate epoch
 // so a queued root can never regain authority by creating a newer child.
 let _rootLifecycleGeneration = 0;
-// Coalesces concurrent `/remote-pi` startup paths inside ONE extension instance.
+// Coalesces concurrent `/pi-tether` startup paths inside ONE extension instance.
 // Separate Pi processes still keep the existing #N behavior via the cwd lock.
 let _cmdRootInFlight: Promise<void> | null = null;
 
@@ -1256,7 +1256,7 @@ function _detachPeerChannel(appPeerId: string): void {
  *   1. Broker-assigned name (when this Pi is on the local UDS mesh) — may
  *      carry a `#N` suffix from a name collision. Matches what other
  *      agents see, so the mobile UI shows the exact same string.
- *   2. `agent_name` from `<cwd>/.pi/remote-pi/config.json` — set by the
+ *   2. `agent_name` from `<cwd>/.pi/pi-tether/config.json` — set by the
  *      wizard on first run; this is "the name the user configured".
  *   3. `defaultAgentName(cwd)` (parent/folder) — fallback when no config
  *      exists yet and the mesh hasn't been joined.
@@ -1314,7 +1314,7 @@ function _runtimeOwnerFingerprint(runtimeKey: string): string {
 function _inspectPeerRecord(record: unknown): InspectedPeerRecord | null {
   if (!record || typeof record !== "object") {
     const fingerprint = _rawOwnerFingerprint(record);
-    console.warn(`[remote-pi] event=invalid_owner_record owner_fp=${fingerprint}`);
+    console.warn(`[pi-tether] event=invalid_owner_record owner_fp=${fingerprint}`);
     return null;
   }
 
@@ -1322,7 +1322,7 @@ function _inspectPeerRecord(record: unknown): InspectedPeerRecord | null {
   const rawHandle = candidate.remote_epk;
   if (typeof rawHandle !== "string") {
     const fingerprint = _rawOwnerFingerprint(rawHandle);
-    console.warn(`[remote-pi] event=invalid_owner_record owner_fp=${fingerprint}`);
+    console.warn(`[pi-tether] event=invalid_owner_record owner_fp=${fingerprint}`);
     return null;
   }
 
@@ -1339,7 +1339,7 @@ function _inspectPeerRecord(record: unknown): InspectedPeerRecord | null {
     return { record: safeRecord, rawHandle, runtimeKey };
   } catch {
     const fingerprint = _rawOwnerFingerprint(rawHandle);
-    console.warn(`[remote-pi] event=invalid_owner_record owner_fp=${fingerprint}`);
+    console.warn(`[pi-tether] event=invalid_owner_record owner_fp=${fingerprint}`);
     return { record: safeRecord, rawHandle, runtimeKey: null };
   }
 }
@@ -1347,11 +1347,11 @@ function _inspectPeerRecord(record: unknown): InspectedPeerRecord | null {
 function _reportRevocationByFingerprint(canonicalOwnerPubkey: string): void {
   const fingerprint = _runtimeOwnerFingerprint(canonicalOwnerPubkey);
   _pi?.sendMessage({
-    customType: "remote-pi:mesh-revoked",
+    customType: "pi-tether:mesh-revoked",
     content:
       `🔒 Revoked by Owner ${fingerprint}…\n\n` +
       `The mobile app for this Owner removed this PC from the mesh. ` +
-      `Re-pair via /remote-pi pair if this was unexpected.`,
+      `Re-pair via /pi-tether pair if this was unexpected.`,
     display: true,
   });
 }
@@ -1399,7 +1399,7 @@ function _goIdle(byeReason?: import("./protocol/types.js").ByeReason): void {
     _broadcastToActive({ type: "bye", reason: byeReason });
   }
 
-  // Cancel any pending reconnect attempt. Critical: /remote-pi stop must
+  // Cancel any pending reconnect attempt. Critical: /pi-tether stop must
   // win the race against a scheduled reconnect.
   if (_reconnectTimer !== null) {
     clearTimeout(_reconnectTimer);
@@ -1463,7 +1463,7 @@ function _goIdle(byeReason?: import("./protocol/types.js").ByeReason): void {
  */
 function _onRelayClose(closedRelay: RelayClient): void {
   if (_relay !== closedRelay) return; // delayed close from a replaced Relay
-  if (_state === "idle") return;  // already torn down (e.g. /remote-pi stop)
+  if (_state === "idle") return;  // already torn down (e.g. /pi-tether stop)
 
   _relayLifecycleGeneration += 1;
   _stopAutoListener?.();
@@ -1591,7 +1591,7 @@ function _relayStatus(): RelayConnectivity {
 }
 
 /**
- * Emit the `remote-pi:relay-state` custom message so an RPC client (Cockpit)
+ * Emit the `pi-tether:relay-state` custom message so an RPC client (Cockpit)
  * can render a relay on/off indicator. Pure data (`display:false`) — never
  * shown in the transcript. De-duped on the connectivity value; pass
  * `force=true` to answer an explicit `relay:status` query regardless.
@@ -1608,7 +1608,7 @@ function _emitRelayState(force = false): void {
   // change re-emits, so connectivity is eventually consistent. See issue #55.
   try {
     _pi?.sendMessage({
-      customType: "remote-pi:relay-state",
+      customType: "pi-tether:relay-state",
       content: `Relay ${status}`,
       details: {
         status,
@@ -1636,7 +1636,7 @@ function _controlCtx(): Pick<ExtensionContext, "ui" | "cwd"> {
 /**
  * `ui.notify` for headless contexts (daemon auto-init + control channel). There
  * is no TUI, and the RPC client (Cockpit) already gets everything it needs via
- * structured events (`remote-pi:relay-state`, `remote-pi:name-assigned`,
+ * structured events (`pi-tether:relay-state`, `pi-tether:name-assigned`,
  * room_meta) — so routine INFO chatter would just pollute the client's captured
  * stderr. We drop info and forward only warnings/errors (kept for the
  * supervisor's journal / genuine failures). The interactive Pi keeps its normal
@@ -1703,7 +1703,7 @@ export async function _handleControl(cmd: string): Promise<void> {
  *      name = a new room. We cycle the relay (`_goIdle` → `_cmdStart`) so the
  *      room follows; the app re-keys the conversation onto the new tile (the
  *      inherent cost of room-per-name). Skipped when the relay was off.
- * Finally re-emits `remote-pi:name-assigned` so the Cockpit updates its label.
+ * Finally re-emits `pi-tether:name-assigned` so the Cockpit updates its label.
  *
  * The explicit name IS persisted (decision E only skips the runtime `#N`).
  */
@@ -1728,13 +1728,13 @@ async function _renameAgent(newName: string): Promise<void> {
   try {
     assigned = await _meshNode.rename(newName);  // broker soft rejoin
   } catch (err) {
-    ctx.ui.notify(`[remote-pi] rename failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] rename failed: ${String(err)}`, "error");
   }
 
   if (wasStarted && !_disposed) await _cmdStart(ctx);  // relay back up → roomIdFor(cwd, assigned)
 
   _pi?.sendMessage({
-    customType: "remote-pi:name-assigned",
+    customType: "pi-tether:name-assigned",
     content: assigned === newName
       ? `Mesh name: ${assigned}`
       : `Mesh name reassigned: "${newName}" → "${assigned}" (collision)`,
@@ -1772,7 +1772,7 @@ export function _onPeerDisconnect(appPeerId?: string): void {
   // starts cleanly.
   _currentTurnId = null;
   _refreshFooter();
-  _safeNotify("[remote-pi] All app peers disconnected, listening for reconnect", "info");
+  _safeNotify("[pi-tether] All app peers disconnected, listening for reconnect", "info");
   // Auto-listener stays up — same listener catches the reconnect on any peer.
 }
 
@@ -1811,7 +1811,7 @@ function _attachOwner(
   _refreshFooter();
 
   _safeNotify(
-    `[remote-pi] Owner attached: peer=${peerShort}, name=${peerName} ` +
+    `[pi-tether] Owner attached: peer=${peerShort}, name=${peerName} ` +
     `(${_activePeers.size} active)`,
     "info",
   );
@@ -1954,7 +1954,7 @@ async function _handlePairRequest(
       : status === "consumed" ? "token_consumed"
       : "token_unknown";
     const msg =
-      code === "token_expired"  ? "Ephemeral token expired. Generate a new QR with /remote-pi pair."
+      code === "token_expired"  ? "Ephemeral token expired. Generate a new QR with /pi-tether pair."
       : code === "token_consumed" ? "Token already consumed by another pair_request."
       : "Token was not issued by this Pi.";
     sendError(code, msg);
@@ -1991,7 +1991,7 @@ async function _handlePairRequest(
     : process.cwd();
   // Prefer the user-configured agent_name (with broker suffix when on the
   // mesh) over the legacy parent/folder path — matches what the user sees
-  // in the terminal title and in /remote-pi status.
+  // in the terminal title and in /pi-tether status.
   const sessionName = _displayName(cwd);
 
   _attachOwner(relay, appPeerId, inner.device_name);
@@ -2018,7 +2018,7 @@ async function _handlePairRequest(
   // close the QR screen and show the new device. Pure data event (display:false)
   // — still emitted to the RPC stdout via the session stream.
   _pi?.sendMessage({
-    customType: "remote-pi:paired",
+    customType: "pi-tether:paired",
     content: `Paired with ${inner.device_name}`,
     details: { name: inner.device_name, peerId: appPeerId, pairedAt },
     display: false,
@@ -2044,7 +2044,7 @@ const _noopCtx = { ui: { notify: () => undefined }, abort: () => undefined };
 
 // A single Pi process can load this extension TWICE in the SAME session:
 // pi-supervisord launches each daemon child as `pi -e <dist>/index.js`, but if
-// remote-pi is ALSO installed as a pi-package (auto-discovered from
+// pi-tether is ALSO installed as a pi-package (auto-discovered from
 // ~/.pi/agent/extensions or <cwd>/.pi/extensions), Pi loads it a second time
 // for that same session. Both loads receive the same session-scoped `pi` and
 // would re-run registerTool/registerCommand for identical names — a hard
@@ -2062,7 +2062,7 @@ const _noopCtx = { ui: { notify: () => undefined }, abort: () => undefined };
 // both module instances resolve the SAME set. Keying weakly by `pi` records the
 // fact without adding a foreign property to the API object and lets each `pi`
 // be GC'd when its session ends (no leak).
-const _APPLIED_REGISTRY_KEY = Symbol.for("remote-pi.extension.appliedRegistry");
+const _APPLIED_REGISTRY_KEY = Symbol.for("pi-tether.extension.appliedRegistry");
 function _appliedRegistry(): WeakSet<object> {
   const g = globalThis as typeof globalThis & { [_APPLIED_REGISTRY_KEY]?: WeakSet<object> };
   return (g[_APPLIED_REGISTRY_KEY] ??= new WeakSet<object>());
@@ -2361,9 +2361,9 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
       };
       void _cmdRoot(ctx, restartAuthority);
     }
-    // Auto-start remote-pi on a fresh boot when the cwd's local config has
+    // Auto-start pi-tether on a fresh boot when the cwd's local config has
     // auto_start_relay enabled (default true). Covers BOTH interactive
-    // sessions (previously required typing /remote-pi each session) AND
+    // sessions (previously required typing /pi-tether each session) AND
     // headless daemons. We init here — on session_start — NOT via a
     // factory-return setTimeout(0): the SDK only calls bindCore() (which
     // replaces the throwing action-method stubs like pi.sendMessage) right
@@ -2376,19 +2376,19 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
     // use the headless ctx; interactive sessions use the real session_start
     // ctx (has ui.notify + dialogs for the first-run wizard).
     if (!_autoInited) {
-      // Daemon: always init (supervisor sets REMOTE_PI_DIRECT_CONFIG so a config
+      // Daemon: always init (supervisor sets PI_TETHER_DIRECT_CONFIG so a config
       // is present at process.cwd()). Interactive: only init when the
       // session_start ctx announces its cwd AND a local config already exists
       // there — never auto-pop the first-run wizard on session_start (a new dir
-      // with no config stays idle until the user runs /remote-pi once). The
+      // with no config stays idle until the user runs /pi-tether once). The
       // cwd guard also keeps tests with a minimal ctx (no cwd) from triggering
       // the wizard path.
-      const isDaemon = process.env["REMOTE_PI_DAEMON"] === "1";
+      const isDaemon = process.env["PI_TETHER_DAEMON"] === "1";
       // One-shot / non-interactive Pi (`pi -p` / `pi --print`) is documented as
       // "process the prompt and exit". Auto-starting the relay there opens a WS
       // that is never `.unref()`'d, so the idle Node event loop never drains and
       // the process hangs forever after printing its answer (issue #44). Daemon
-      // mode (REMOTE_PI_DAEMON=1) and normal interactive sessions never pass
+      // mode (PI_TETHER_DAEMON=1) and normal interactive sessions never pass
       // `-p`/`--print`, so they still auto-start the relay exactly as before.
       const isPrintMode =
         process.argv.includes("-p") || process.argv.includes("--print");
@@ -2418,7 +2418,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
   // FRESH — a brand-new instance whose `_meshNode`, `_relay`, and `_cwdLock`
   // start back at null. The OUTGOING instance's broker socket, relay WS, and
   // cwd-lock UDS keep running regardless (module state is gone, but the OS
-  // handles aren't). In daemon mode (REMOTE_PI_DAEMON=1, set by the Cockpit) the
+  // handles aren't). In daemon mode (PI_TETHER_DAEMON=1, set by the Cockpit) the
   // fresh instance re-runs `_cmdRoot` on load, so without releasing the old
   // handles first we end up with TWO mesh peers under the same name on the
   // broker + two rooms on the relay. The per-cwd lock is meant to stop the
@@ -2485,9 +2485,9 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
   // multi-session UDS + granular relay control; in practice every install
   // converged on one session and the relay was always either fully on or
   // fully off. The simplified surface keeps the day-to-day path one-key
-  // (`/remote-pi`) and exposes only the actions that have distinct user
+  // (`/pi-tether`) and exposes only the actions that have distinct user
   // intent: setup, status, stop, pair, devices, revoke, set-relay.
-  pi.registerCommand("remote-pi", {
+  pi.registerCommand("pi-tether", {
     description: "Connect (join local mesh + start relay), or run setup on first use",
     getArgumentCompletions: async (prefix) => {
       if (prefix.startsWith("revoke ") || prefix === "revoke") {
@@ -2503,7 +2503,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
         "config",
         "peers",  // plan/25 Wave D — local + cross-PC inventory
         "create", "remove", "daemons",  // daemon registry (plan/26 W1)
-        // Fleet ops use the `daemon` prefix so `/remote-pi stop` keeps
+        // Fleet ops use the `daemon` prefix so `/pi-tether stop` keeps
         // meaning "stop this local Pi" — the local UX shipped in plan/25.
         "daemon start", "daemon stop", "daemon restart",
         "daemon send", "daemon status",
@@ -2544,53 +2544,53 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
   });
 
   // Nested registrations (one entry per public action). The flat handler
-  // above already routes `/remote-pi <sub>` — these exist for the SDK's
+  // above already routes `/pi-tether <sub>` — these exist for the SDK's
   // command palette and slash-autocomplete in some UI modes.
-  pi.registerCommand("remote-pi setup",    { description: "Run the setup wizard and update local config", handler: async (_, ctx) => { _lastCtx = ctx; await _cmdSetup(ctx); } });
-  pi.registerCommand("remote-pi status",   { description: "Show local mesh + relay status", handler: async (_, ctx) => { _lastCtx = ctx; _cmdStatus(ctx); } });
-  pi.registerCommand("remote-pi stop",     { description: "Stop everything (leave local mesh + disconnect relay)", handler: async (_, ctx) => { _lastCtx = ctx; await _cmdStop(ctx); } });
-  pi.registerCommand("remote-pi pair",     { description: "Show a QR code to pair a new mobile device (optional: --ttl <seconds>)", handler: async (args, ctx) => { _lastCtx = ctx; await _cmdPair(ctx, args.trim()); } });
-  pi.registerCommand("remote-pi devices",  { description: "List paired mobile devices", handler: async (_, ctx) => { _lastCtx = ctx; await _cmdList(ctx); } });
-  pi.registerCommand("remote-pi rename",  { description: "Rename this agent in the current session (updates mesh + relay room)", handler: async (args, ctx) => { _lastCtx = ctx; await _renameAgent(args.trim()); } });
-  pi.registerCommand("remote-pi revoke", {
+  pi.registerCommand("pi-tether setup",    { description: "Run the setup wizard and update local config", handler: async (_, ctx) => { _lastCtx = ctx; await _cmdSetup(ctx); } });
+  pi.registerCommand("pi-tether status",   { description: "Show local mesh + relay status", handler: async (_, ctx) => { _lastCtx = ctx; _cmdStatus(ctx); } });
+  pi.registerCommand("pi-tether stop",     { description: "Stop everything (leave local mesh + disconnect relay)", handler: async (_, ctx) => { _lastCtx = ctx; await _cmdStop(ctx); } });
+  pi.registerCommand("pi-tether pair",     { description: "Show a QR code to pair a new mobile device (optional: --ttl <seconds>)", handler: async (args, ctx) => { _lastCtx = ctx; await _cmdPair(ctx, args.trim()); } });
+  pi.registerCommand("pi-tether devices",  { description: "List paired mobile devices", handler: async (_, ctx) => { _lastCtx = ctx; await _cmdList(ctx); } });
+  pi.registerCommand("pi-tether rename",  { description: "Rename this agent in the current session (updates mesh + relay room)", handler: async (args, ctx) => { _lastCtx = ctx; await _renameAgent(args.trim()); } });
+  pi.registerCommand("pi-tether revoke", {
     description: "Revoke a paired device by its shortid",
     getArgumentCompletions: async (prefix) => _shortidCompletions(prefix),
     handler: async (args, ctx) => { _lastCtx = ctx; await _cmdRevoke(args.trim(), ctx); },
   });
-  pi.registerCommand("remote-pi set-relay", { description: "Persist a new relay URL to user config", handler: async (args, ctx) => { _lastCtx = ctx; _cmdSetRelay(args.trim(), ctx); } });
-  pi.registerCommand("remote-pi config", { description: "Show the effective relay URL and where it came from", handler: async (_, ctx) => { _lastCtx = ctx; _cmdConfig(ctx); } });
-  pi.registerCommand("remote-pi relay", { description: "Relay control: start | stop | status | url <http(s) url> (no arg toggles)", handler: async (args, ctx) => { _lastCtx = ctx; await _cmdRelay(args.trim(), ctx); } });
+  pi.registerCommand("pi-tether set-relay", { description: "Persist a new relay URL to user config", handler: async (args, ctx) => { _lastCtx = ctx; _cmdSetRelay(args.trim(), ctx); } });
+  pi.registerCommand("pi-tether config", { description: "Show the effective relay URL and where it came from", handler: async (_, ctx) => { _lastCtx = ctx; _cmdConfig(ctx); } });
+  pi.registerCommand("pi-tether relay", { description: "Relay control: start | stop | status | url <http(s) url> (no arg toggles)", handler: async (args, ctx) => { _lastCtx = ctx; await _cmdRelay(args.trim(), ctx); } });
 
   // Plan/25 Wave D
-  pi.registerCommand("remote-pi peers", {
+  pi.registerCommand("pi-tether peers", {
     description: "List local + cross-PC mesh peers, grouped by PC label",
     handler: async (_, ctx) => { _lastCtx = ctx; await _cmdPeers(ctx); },
   });
 
   // Daemon registry (plan/26 Wave 1) — create + remove. start/stop/send/
   // status/install/uninstall come in later waves with the supervisor.
-  pi.registerCommand("remote-pi create", {
+  pi.registerCommand("pi-tether create", {
     description: "Register a folder as a daemon and start it (when the supervisor is running)",
     handler: async (args, ctx) => { _lastCtx = ctx; await _cmdCreate(args.trim(), ctx); },
   });
-  pi.registerCommand("remote-pi remove", {
+  pi.registerCommand("pi-tether remove", {
     description: "Stop + unregister a daemon by id (local config is preserved)",
     handler: async (args, ctx) => { _lastCtx = ctx; await _cmdRemove(args.trim(), ctx); },
   });
 
-  // Fleet ops via the supervisor (plan/26 W2). `/remote-pi stop` stays as
-  // local stop — fleet stop is `/remote-pi daemon stop`.
-  pi.registerCommand("remote-pi daemons",        { description: "List registered daemons + state", handler: async (_, ctx) => { _lastCtx = ctx; await _cmdDaemonsList(ctx); } });
-  pi.registerCommand("remote-pi daemon start",   { description: "Start daemons: all, or one by id (`daemon start <id>`)", handler: async (args, ctx) => { _lastCtx = ctx; await _cmdDaemonStart(ctx, args.trim() || undefined); } });
-  pi.registerCommand("remote-pi daemon stop",    { description: "Stop daemons: all, or one by id (`daemon stop <id>`)", handler: async (args, ctx) => { _lastCtx = ctx; await _cmdDaemonStop(ctx, args.trim() || undefined); } });
-  pi.registerCommand("remote-pi daemon restart", { description: "Restart daemons: all, or one by id (`daemon restart <id>`)", handler: async (args, ctx) => { _lastCtx = ctx; await _cmdDaemonRestart(ctx, args.trim() || undefined); } });
-  pi.registerCommand("remote-pi daemon status",  { description: "Show fleet runtime status (pid, uptime, restarts)", handler: async (_, ctx) => { _lastCtx = ctx; await _cmdDaemonStatus(ctx); } });
-  pi.registerCommand("remote-pi daemon send",    { description: "Send a prompt to a daemon: `daemon send <id> \"<text>\"`", handler: async (args, ctx) => { _lastCtx = ctx; await _cmdDaemonSend(args.trim(), ctx); } });
-  pi.registerCommand("remote-pi cron",           { description: "Schedule recurring prompts to daemons: `cron <add|list|remove|enable|disable|run|log>`", handler: async (args, ctx) => { _lastCtx = ctx; await _cmdCron(args.trim(), ctx); } });
+  // Fleet ops via the supervisor (plan/26 W2). `/pi-tether stop` stays as
+  // local stop — fleet stop is `/pi-tether daemon stop`.
+  pi.registerCommand("pi-tether daemons",        { description: "List registered daemons + state", handler: async (_, ctx) => { _lastCtx = ctx; await _cmdDaemonsList(ctx); } });
+  pi.registerCommand("pi-tether daemon start",   { description: "Start daemons: all, or one by id (`daemon start <id>`)", handler: async (args, ctx) => { _lastCtx = ctx; await _cmdDaemonStart(ctx, args.trim() || undefined); } });
+  pi.registerCommand("pi-tether daemon stop",    { description: "Stop daemons: all, or one by id (`daemon stop <id>`)", handler: async (args, ctx) => { _lastCtx = ctx; await _cmdDaemonStop(ctx, args.trim() || undefined); } });
+  pi.registerCommand("pi-tether daemon restart", { description: "Restart daemons: all, or one by id (`daemon restart <id>`)", handler: async (args, ctx) => { _lastCtx = ctx; await _cmdDaemonRestart(ctx, args.trim() || undefined); } });
+  pi.registerCommand("pi-tether daemon status",  { description: "Show fleet runtime status (pid, uptime, restarts)", handler: async (_, ctx) => { _lastCtx = ctx; await _cmdDaemonStatus(ctx); } });
+  pi.registerCommand("pi-tether daemon send",    { description: "Send a prompt to a daemon: `daemon send <id> \"<text>\"`", handler: async (args, ctx) => { _lastCtx = ctx; await _cmdDaemonSend(args.trim(), ctx); } });
+  pi.registerCommand("pi-tether cron",           { description: "Schedule recurring prompts to daemons: `cron <add|list|remove|enable|disable|run|log>`", handler: async (args, ctx) => { _lastCtx = ctx; await _cmdCron(args.trim(), ctx); } });
 
   // Service install / uninstall (plan/26 W3)
-  pi.registerCommand("remote-pi install",   { description: "Install pi-supervisord as a system service + link the remote-pi CLI (systemd/launchd/Task Scheduler; Windows prompts for admin)", handler: async (_, ctx) => { _lastCtx = ctx; _cmdInstall(ctx, { linkCli: true }); } });
-  pi.registerCommand("remote-pi uninstall", { description: "Remove the pi-supervisord system service + the CLI shims (daemons registry preserved; Windows prompts for admin)", handler: async (_, ctx) => { _lastCtx = ctx; _cmdUninstall(ctx, { linkCli: true }); } });
+  pi.registerCommand("pi-tether install",   { description: "Install pi-supervisord as a system service + link the pi-tether CLI (systemd/launchd/Task Scheduler; Windows prompts for admin)", handler: async (_, ctx) => { _lastCtx = ctx; _cmdInstall(ctx, { linkCli: true }); } });
+  pi.registerCommand("pi-tether uninstall", { description: "Remove the pi-supervisord system service + the CLI shims (daemons registry preserved; Windows prompts for admin)", handler: async (_, ctx) => { _lastCtx = ctx; _cmdUninstall(ctx, { linkCli: true }); } });
 
   // Auto-init now runs from the session_start handler (above), AFTER the
   // SDK calls bindCore(). The original setTimeout(0) here fired before bindCore
@@ -2598,7 +2598,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
   // _emitRelayState crashed the headless pi process with "Extension runtime not
   // initialized" in a 5s supervisor crash-loop. The session_start handler now
   // auto-starts for ANY session with auto_start_relay (default true), so new
-  // interactive pi sessions are on remote automatically — no /remote-pi needed.
+  // interactive pi sessions are on remote automatically — no /pi-tether needed.
 };
 
 export default extension;
@@ -2606,7 +2606,7 @@ export default extension;
 // ── Command implementations ───────────────────────────────────────────────────
 
 /**
- * `/remote-pi status` — full state snapshot. Two lines: local mesh + relay.
+ * `/pi-tether status` — full state snapshot. Two lines: local mesh + relay.
  *
  * Always callable; safe when nothing is up (renders the off variants).
  * Reuses the same icons as the footer so terminal + status output stay
@@ -2627,7 +2627,7 @@ function _cmdStatus(ctx: Pick<ExtensionContext, "ui">): void {
   // Relay line — paired state is derived from _activePeers.size now.
   let relayLine: string;
   if (_state === "idle") {
-    relayLine = `⚪ Relay: off (${relayUrl}) — run /remote-pi to start`;
+    relayLine = `⚪ Relay: off (${relayUrl}) — run /pi-tether to start`;
   } else if (_activePeers.size > 0) {
     const count = _activePeers.size;
     const shortids = [..._activePeers.keys()].map((peerId) => peerId.slice(0, 8)).join(", ");
@@ -2638,11 +2638,11 @@ function _cmdStatus(ctx: Pick<ExtensionContext, "ui">): void {
       : `🟡 Relay: on, waiting for first pairing (${relayUrl})`;
   }
 
-  ctx.ui.notify(`[remote-pi]\n  ${meshLine}\n  ${relayLine}`, "info");
+  ctx.ui.notify(`[pi-tether]\n  ${meshLine}\n  ${relayLine}`, "info");
 }
 
 /**
- * Plan/25 Wave D: `/remote-pi peers`.
+ * Plan/25 Wave D: `/pi-tether peers`.
  *
  * Queries the local broker for the aggregated peer inventory (`list_peers`
  * returns locals + cross-PC entries prefixed with `<pc_label>:`). Formats
@@ -2651,7 +2651,7 @@ function _cmdStatus(ctx: Pick<ExtensionContext, "ui">): void {
  */
 async function _cmdPeers(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
   if (!_meshNode) {
-    ctx.ui.notify("[remote-pi] Not on the local mesh. Run /remote-pi to join.", "warning");
+    ctx.ui.notify("[pi-tether] Not on the local mesh. Run /pi-tether to join.", "warning");
     return;
   }
   let peers: string[];
@@ -2659,21 +2659,21 @@ async function _cmdPeers(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
     const reply = await _meshNode.request("broker", { type: "list_peers" }, 2000);
     peers = (reply.body as { peers?: string[] } | null)?.peers ?? [];
   } catch (err) {
-    ctx.ui.notify(`[remote-pi] peers list failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] peers list failed: ${String(err)}`, "error");
     return;
   }
   // Exclude self from the printed list — `list_peers` returns every peer
   // registered with the broker including the caller, which is noise here.
   const selfName = _meshNode.name();
-  ctx.ui.notify(`[remote-pi] peers:\n${formatPeerInventory(peers, selfName)}`, "info");
+  ctx.ui.notify(`[pi-tether] peers:\n${formatPeerInventory(peers, selfName)}`, "info");
 }
 
 /**
- * Root handler for `/remote-pi`. On first run (no local config) drops into
+ * Root handler for `/pi-tether`. On first run (no local config) drops into
  * the wizard; on subsequent runs auto-joins the local mesh + starts the
  * relay (if opted in during setup), then prints the status.
  *
- * `/remote-pi` is intentionally the only command users need day-to-day:
+ * `/pi-tether` is intentionally the only command users need day-to-day:
  * idempotent connect + status display.
  */
 async function _cmdRoot(
@@ -2731,7 +2731,7 @@ async function _cmdRootInner(
   // registered cwd/name. If a daemon silently came up as `#2`, the supervisor
   // would report "running" while the mesh had duplicate peers for one repo.
   if (_cwdLock === null) {
-    const isDaemon = process.env["REMOTE_PI_DAEMON"] === "1";
+    const isDaemon = process.env["PI_TETHER_DAEMON"] === "1";
     const maxAttempts = isDaemon ? 1 : 1000;
     for (let n = 1; n <= maxAttempts; n++) {
       const candidate = n === 1 ? requestedName : `${requestedName}#${n}`;
@@ -2747,9 +2747,9 @@ async function _cmdRootInner(
     if (_cwdLock === null) {
       if (!_isCurrentRootLifecycle(rootLifecycleGeneration)) return;
       ctx.ui.notify(
-        process.env["REMOTE_PI_DAEMON"] === "1"
-          ? `[remote-pi] Daemon not started: another live agent already owns "${requestedName}" in this folder. Stop the old Pi process, then restart the daemon.`
-          : `[remote-pi] Could not start: too many agents named "${requestedName}" already running in this folder.`,
+        process.env["PI_TETHER_DAEMON"] === "1"
+          ? `[pi-tether] Daemon not started: another live agent already owns "${requestedName}" in this folder. Stop the old Pi process, then restart the daemon.`
+          : `[pi-tether] Could not start: too many agents named "${requestedName}" already running in this folder.`,
         "warning",
       );
       return;
@@ -2770,12 +2770,12 @@ async function _cmdRootInner(
     });
     if (!_isCurrentRootLifecycle(rootLifecycleGeneration)) return;
     if (!newConfig) {
-      ctx.ui.notify("[remote-pi] Setup cancelled.", "info");
+      ctx.ui.notify("[pi-tether] Setup cancelled.", "info");
       return;
     }
     saveLocalConfig(cwd, newConfig);
     ctx.ui.notify(
-      `[remote-pi] Config saved to ${cwd}/.pi/remote-pi/config.json`,
+      `[pi-tether] Config saved to ${cwd}/.pi/pi-tether/config.json`,
       "info",
     );
     if (!_isCurrentRootLifecycle(rootLifecycleGeneration)) return;
@@ -2804,14 +2804,14 @@ async function _cmdRootInner(
 }
 
 /**
- * `/remote-pi setup` — re-run the wizard. Defaults pre-fill from the
+ * `/pi-tether setup` — re-run the wizard. Defaults pre-fill from the
  * existing config so it doubles as an "edit" flow.
  */
 async function _cmdSetup(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<void> {
   const cwd = "cwd" in ctx ? (ctx as ExtensionCommandContext).cwd : process.cwd();
   const ui = ctx.ui as unknown as WizardUI;
   if (typeof ui.select !== "function") {
-    ctx.ui.notify("[remote-pi] Setup requires an interactive UI.", "warning");
+    ctx.ui.notify("[pi-tether] Setup requires an interactive UI.", "warning");
     return;
   }
   const current = loadLocalConfig(cwd);
@@ -2821,19 +2821,19 @@ async function _cmdSetup(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<voi
     use_relay: effectiveAutoStartRelay(current),
   });
   if (!newConfig) {
-    ctx.ui.notify("[remote-pi] Setup cancelled.", "info");
+    ctx.ui.notify("[pi-tether] Setup cancelled.", "info");
     return;
   }
   saveLocalConfig(cwd, newConfig);
   ctx.ui.notify(
-    "[remote-pi] Config updated. Run /remote-pi to apply now.",
+    "[pi-tether] Config updated. Run /pi-tether to apply now.",
     "info",
   );
 }
 
 async function _cmdStart(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<void> {
   if (_state !== "idle") {
-    ctx.ui.notify("[remote-pi] Already started.", "warning");
+    ctx.ui.notify("[pi-tether] Already started.", "warning");
     return;
   }
   const lifecycleGeneration = ++_relayLifecycleGeneration;
@@ -2859,10 +2859,10 @@ async function _cmdStart(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<voi
       // abort cleanly with an actionable message instead of crashing or
       // re-pairing. Unlocking the keychain and re-running fixes it.
       ctx.ui.notify(
-        "[remote-pi] Could not read this machine's identity: the system " +
+        "[pi-tether] Could not read this machine's identity: the system " +
         "keychain is locked or access was denied. Unlock it (open the app / " +
-        "log in) and run /remote-pi again. Your pairing is NOT lost. " +
-        "(Set REMOTE_PI_ALLOW_FILE_IDENTITY=1 only for headless hosts.)",
+        "log in) and run /pi-tether again. Your pairing is NOT lost. " +
+        "(Set PI_TETHER_ALLOW_FILE_IDENTITY=1 only for headless hosts.)",
         "error",
       );
       return;
@@ -2874,7 +2874,7 @@ async function _cmdStart(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<voi
       // wipe peers.json seconds later and take the phone offline, so storage
       // refuses. Surface the actionable fix instead of failing silently.
       ctx.ui.notify(
-        "[remote-pi] Could not read this machine's identity, but devices are " +
+        "[pi-tether] Could not read this machine's identity, but devices are " +
         "already paired — refusing to generate a new one (that would revoke " +
         "them). This process likely cannot reach the same keyring as the " +
         "session that paired (e.g. a systemd --user daemon). Give the service " +
@@ -2952,7 +2952,7 @@ async function _cmdStart(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<voi
   // `thinking_level_select` event handler above.
   try {
     _currentThinking = _pi?.getThinkingLevel() as ThinkingLevel | undefined;
-  } catch { /* defensive — never block /remote-pi start on this */ }
+  } catch { /* defensive — never block /pi-tether start on this */ }
 
   const roomMeta: { name: string; cwd: string; model?: string; thinking?: ThinkingLevel } = { name: sessionName, cwd };
   const modelName = _currentModelName();
@@ -2963,7 +2963,7 @@ async function _cmdStart(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<voi
   // entry that surfaces in the app as a phantom legacy session.
   _myRoomMeta = roomMeta;
 
-  ctx.ui.notify(`[remote-pi] Connecting to relay ${relayUrl} (source: ${source}, room: ${roomId})…`, "info");
+  ctx.ui.notify(`[pi-tether] Connecting to relay ${relayUrl} (source: ${source}, room: ${roomId})…`, "info");
 
   // Transport opens WebSocket; convert the canonical http(s):// stored
   // form to ws(s):// at this boundary. The relayUrl variable keeps the
@@ -2981,12 +2981,12 @@ async function _cmdStart(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<voi
     if (!isCurrentCandidate()) return;
     if (err instanceof RoomAlreadyOpenError) {
       ctx.ui.notify(
-        "[remote-pi] Already running in this cwd. Stop the other terminal first.",
+        "[pi-tether] Already running in this cwd. Stop the other terminal first.",
         "error",
       );
       return;
     }
-    ctx.ui.notify(`[remote-pi] relay connect failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] relay connect failed: ${String(err)}`, "error");
     return;
   }
 
@@ -3003,7 +3003,7 @@ async function _cmdStart(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<voi
   _peerShort = myShort;
   _myRoomId = roomId;
   _state = "started";
-  // Set _sessionStartedAt ONLY on first /remote-pi start since process boot.
+  // Set _sessionStartedAt ONLY on first /pi-tether start since process boot.
   // Subsequent start cycles (after stop) preserve the original epoch so the
   // app keeps treating it as the same session (and merges new events from
   // the terminal turns that happened during the idle window). Pi process
@@ -3099,14 +3099,14 @@ async function _cmdStart(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<voi
   if (!createdProducer) _attachBridgeIfReady();
 
   _emitRelayState();  // → connected
-  ctx.ui.notify(`[remote-pi] state: started (peer=${myShort}) — Connected to relay ${relayUrl}`, "info");
+  ctx.ui.notify(`[pi-tether] state: started (peer=${myShort}) — Connected to relay ${relayUrl}`, "info");
 }
 
 /**
- * `/remote-pi pair` — always generates a fresh QR when the relay is up.
+ * `/pi-tether pair` — always generates a fresh QR when the relay is up.
  *
  * Pre-W2D this rejected with "Already paired with X" once one owner was
- * connected, forcing /remote-pi stop to pair a second device — the
+ * connected, forcing /pi-tether stop to pair a second device — the
  * catch-22 the multi-channel refactor was designed to break. Now the new
  * device is **added** to `_activePeers` after scanning, while existing
  * owners keep their session.
@@ -3114,24 +3114,24 @@ async function _cmdStart(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<voi
 async function _cmdPair(ctx: Pick<ExtensionContext, "ui" | "cwd">, args = ""): Promise<void> {
   const cwd = "cwd" in ctx ? (ctx as ExtensionCommandContext).cwd : "";
 
-  // Auto-bootstrap when services are down. Before this, `/remote-pi pair`
-  // on a fresh terminal forced the user to call `/remote-pi` first — every
+  // Auto-bootstrap when services are down. Before this, `/pi-tether pair`
+  // on a fresh terminal forced the user to call `/pi-tether` first — every
   // session began with the same surprise warning + second command. Now we
   // do the join + relay-start inline so the common "I just opened a
   // terminal and want to pair my phone" flow is a single command.
   //
   // We don't run the first-time wizard here: pair is a focused operation
   // and the wizard prompts are wrong UX in that flow. If there's no local
-  // config, the user truly needs to run `/remote-pi` first to configure.
+  // config, the user truly needs to run `/pi-tether` first to configure.
   if (_state === "idle") {
     if (!localConfigExists(cwd)) {
       ctx.ui.notify(
-        "[remote-pi] First-time setup needed. Run /remote-pi to configure, then /remote-pi pair.",
+        "[pi-tether] First-time setup needed. Run /pi-tether to configure, then /pi-tether pair.",
         "warning",
       );
       return;
     }
-    ctx.ui.notify("[remote-pi] Starting mesh + relay before pairing…", "info");
+    ctx.ui.notify("[pi-tether] Starting mesh + relay before pairing…", "info");
     if (!_meshNode) await _cmdJoin(ctx);
     if (_state === "idle") await _cmdStart(ctx);
   }
@@ -3140,8 +3140,8 @@ async function _cmdPair(ctx: Pick<ExtensionContext, "ui" | "cwd">, args = ""): P
   // the relay. Without a live WS there's nothing for the scan to land on.
   if (_state === "idle" || !_relay) {
     ctx.ui.notify(
-      "[remote-pi] Pair requires the relay to be connected. " +
-      "Run /remote-pi to start it (or fix your relay URL via /remote-pi set-relay).",
+      "[pi-tether] Pair requires the relay to be connected. " +
+      "Run /pi-tether to start it (or fix your relay URL via /pi-tether set-relay).",
       "warning",
     );
     return;
@@ -3171,7 +3171,7 @@ async function _cmdPair(ctx: Pick<ExtensionContext, "ui" | "cwd">, args = ""): P
   if (_pi) {
     const qrAscii = renderQRAscii(qrUri);
     _pi.sendMessage({
-      customType: "remote-pi:pair-code",
+      customType: "pi-tether:pair-code",
       content:
         `📱 Scan to pair:\n\n${qrAscii}\n` +
         `📋 Or copy this pairing code (camera-less devices):\n\n${qrUri}`,
@@ -3183,7 +3183,7 @@ async function _cmdPair(ctx: Pick<ExtensionContext, "ui" | "cwd">, args = ""): P
   }
 
   ctx.ui.notify(
-    `[remote-pi] QR ready — valid until ${new Date(expiresAt).toLocaleTimeString()}. ` +
+    `[pi-tether] QR ready — valid until ${new Date(expiresAt).toLocaleTimeString()}. ` +
     `Scan with the app, or copy the pairing code printed above.`,
     "info",
   );
@@ -3191,9 +3191,9 @@ async function _cmdPair(ctx: Pick<ExtensionContext, "ui" | "cwd">, args = ""): P
 }
 
 /**
- * `/remote-pi stop` — full teardown. Leaves the local UDS mesh AND closes
+ * `/pi-tether stop` — full teardown. Leaves the local UDS mesh AND closes
  * the relay. Safe when one or both are already off. To resume, run
- * `/remote-pi` again.
+ * `/pi-tether` again.
  */
 async function _cmdStop(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
   // Invalidate queued root work and local async candidates even when none has
@@ -3204,7 +3204,7 @@ async function _cmdStop(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
   const relayUp = _state !== "idle";
   if (!meshUp && !relayUp) {
     _relayLifecycleGeneration += 1;
-    ctx.ui.notify("[remote-pi] Already stopped — nothing to do.", "info");
+    ctx.ui.notify("[pi-tether] Already stopped — nothing to do.", "info");
     return;
   }
 
@@ -3225,13 +3225,13 @@ async function _cmdStop(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
   try { meshClose = meshNode?.close() ?? null; } catch { /* best-effort */ }
   try { await meshClose; } catch { /* best-effort */ }
 
-  ctx.ui.notify("[remote-pi] Stopped (mesh + relay disconnected).", "info");
+  ctx.ui.notify("[pi-tether] Stopped (mesh + relay disconnected).", "info");
   _refreshFooter(ctx);
 }
 
 async function _cmdList(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
   const peers = await listPeers();
-  if (peers.length === 0) { ctx.ui.notify("[remote-pi] No paired devices.", "info"); return; }
+  if (peers.length === 0) { ctx.ui.notify("[pi-tether] No paired devices.", "info"); return; }
   // Multi-channel (W2D): each peer is either `online` (channel attached
   // right now) or `offline` (in peers.json but not connected). Replaces
   // the singleton " (active)" marker that only ever marked one peer.
@@ -3243,14 +3243,14 @@ async function _cmdList(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
       : " ⚪ offline";
     return `• ${inspected.rawHandle.slice(0, 8)} — ${inspected.record.name}${tag}`;
   }).join("\n");
-  ctx.ui.notify(`[remote-pi] Paired devices:\n${lines}`, "info");
+  ctx.ui.notify(`[pi-tether] Paired devices:\n${lines}`, "info");
 }
 
 async function _cmdRevoke(arg: string, ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<void> {
   const shortid = arg.trim();
   if (!shortid) {
     ctx.ui.notify(
-      "[remote-pi] Usage: /remote-pi revoke <shortid>. Run /remote-pi list to see shortids.",
+      "[pi-tether] Usage: /pi-tether revoke <shortid>. Run /pi-tether list to see shortids.",
       "warning",
     );
     return;
@@ -3263,19 +3263,19 @@ async function _cmdRevoke(arg: string, ctx: Pick<ExtensionContext, "ui" | "cwd">
   if (_state === "idle") {
     if (!localConfigExists(cwd)) {
       ctx.ui.notify(
-        "[remote-pi] First-time setup needed. Run /remote-pi to configure, then /remote-pi revoke.",
+        "[pi-tether] First-time setup needed. Run /pi-tether to configure, then /pi-tether revoke.",
         "warning",
       );
       return;
     }
-    ctx.ui.notify("[remote-pi] Starting mesh + relay before revoking…", "info");
+    ctx.ui.notify("[pi-tether] Starting mesh + relay before revoking…", "info");
     if (!_meshNode) await _cmdJoin(ctx);
     if (_state === "idle") await _cmdStart(ctx);
   }
   if (_state === "idle" || !_relay) {
     ctx.ui.notify(
-      "[remote-pi] Revoke requires the relay to be connected. " +
-      "Run /remote-pi to start it (or fix your relay URL via /remote-pi set-relay).",
+      "[pi-tether] Revoke requires the relay to be connected. " +
+      "Run /pi-tether to start it (or fix your relay URL via /pi-tether set-relay).",
       "warning",
     );
     return;
@@ -3288,7 +3288,7 @@ async function _cmdRevoke(arg: string, ctx: Pick<ExtensionContext, "ui" | "cwd">
 
   if (matches.length === 0) {
     ctx.ui.notify(
-      "[remote-pi] No peer matching that shortid. Run /remote-pi devices to see shortids.",
+      "[pi-tether] No peer matching that shortid. Run /pi-tether devices to see shortids.",
       "warning",
     );
     return;
@@ -3297,7 +3297,7 @@ async function _cmdRevoke(arg: string, ctx: Pick<ExtensionContext, "ui" | "cwd">
   if (matches.length > 1) {
     const collisions = matches.map((peer) => peer.rawHandle.slice(0, 8)).join(", ");
     ctx.ui.notify(
-      `[remote-pi] Ambiguous shortid — ${matches.length} matches: ${collisions}. Use mais chars.`,
+      `[pi-tether] Ambiguous shortid — ${matches.length} matches: ${collisions}. Use mais chars.`,
       "warning",
     );
     return;
@@ -3317,7 +3317,7 @@ async function _cmdRevoke(arg: string, ctx: Pick<ExtensionContext, "ui" | "cwd">
   }
 
   ctx.ui.notify(
-    `[remote-pi] Revoked: ${peer.record.name} (${peer.rawHandle.slice(0, 8)}…)`,
+    `[pi-tether] Revoked: ${peer.record.name} (${peer.rawHandle.slice(0, 8)}…)`,
     "info",
   );
 }
@@ -3345,34 +3345,34 @@ function _cmdSetRelay(arg: string, ctx: Pick<ExtensionContext, "ui">): void {
   const raw = arg.trim();
   if (!raw) {
     ctx.ui.notify(
-      "[remote-pi] Usage: /remote-pi set-relay <http:// or https:// url>",
+      "[pi-tether] Usage: /pi-tether set-relay <http:// or https:// url>",
       "warning",
     );
     return;
   }
   if (isWebSocketScheme(raw)) {
     ctx.ui.notify(
-      `[remote-pi] Use http:// or https://. The extension converts to WebSocket automatically.`,
+      `[pi-tether] Use http:// or https://. The extension converts to WebSocket automatically.`,
       "error",
     );
     return;
   }
   if (!isValidRelayUrl(raw)) {
     ctx.ui.notify(
-      `[remote-pi] Invalid URL: ${raw}. Must start with http:// or https://`,
+      `[pi-tether] Invalid URL: ${raw}. Must start with http:// or https://`,
       "error",
     );
     return;
   }
   saveConfig({ relay: raw });
   ctx.ui.notify(
-    `[remote-pi] Relay set to ${raw}. Run /remote-pi relay stop then /remote-pi relay start to apply.`,
+    `[pi-tether] Relay set to ${raw}. Run /pi-tether relay stop then /pi-tether relay start to apply.`,
     "info",
   );
 }
 
 /**
- * `/remote-pi config` — print the effective relay URL and where it came from.
+ * `/pi-tether config` — print the effective relay URL and where it came from.
  *
  * Documented in the README ("Verify the active URL and its source") and in
  * CLAUDE.md, but like the `relay` family (issue #119) it had no handler and
@@ -3382,18 +3382,18 @@ function _cmdSetRelay(arg: string, ctx: Pick<ExtensionContext, "ui">): void {
 function _cmdConfig(ctx: Pick<ExtensionContext, "ui">): void {
   const { url, source } = resolveRelayUrl();
   const origin = source === "env"
-    ? "REMOTE_PI_RELAY environment variable"
+    ? "PI_TETHER_RELAY environment variable"
     : source === "config"
-      ? "~/.pi/remote/config.json (set via /remote-pi set-relay)"
+      ? "~/.pi/remote/config.json (set via /pi-tether set-relay)"
       : "built-in default";
   const live = _relayUrl && _relayUrl !== url
-    ? `\n  ⚠ Live connection still on ${_relayUrl} — run /remote-pi relay stop then /remote-pi relay start to apply.`
+    ? `\n  ⚠ Live connection still on ${_relayUrl} — run /pi-tether relay stop then /pi-tether relay start to apply.`
     : "";
-  ctx.ui.notify(`[remote-pi]\n  Relay URL: ${url}\n  Source: ${source} — ${origin}${live}`, "info");
+  ctx.ui.notify(`[pi-tether]\n  Relay URL: ${url}\n  Source: ${source} — ${origin}${live}`, "info");
 }
 
 /**
- * `/remote-pi relay [start|stop|status|url <url>]` — issue #119.
+ * `/pi-tether relay [start|stop|status|url <url>]` — issue #119.
  *
  * The README has always documented this family (`relay url` to point at a
  * self-hosted relay, `relay stop` + `relay start` to apply the change), but no
@@ -3405,7 +3405,7 @@ function _cmdConfig(ctx: Pick<ExtensionContext, "ui">): void {
  * Verbs map onto the same primitives the RPC control channel already uses
  * (`_handleControl`), so the slash command and the Cockpit button can't drift:
  * relay-only up (`_cmdStart`) / relay-only down (`_goIdle`), never touching
- * local-mesh membership — that stays `/remote-pi stop`'s job.
+ * local-mesh membership — that stays `/pi-tether stop`'s job.
  */
 async function _cmdRelay(arg: string, ctx: ExtensionContext): Promise<void> {
   const raw = arg.trim();
@@ -3416,22 +3416,22 @@ async function _cmdRelay(arg: string, ctx: ExtensionContext): Promise<void> {
     case "":
     case "toggle":
       await _handleControl("relay:toggle");
-      ctx.ui.notify(`[remote-pi] Relay ${_relayStatus()}.`, "info");
+      ctx.ui.notify(`[pi-tether] Relay ${_relayStatus()}.`, "info");
       _refreshFooter(ctx);
       return;
     case "start":
     case "on":
       if (_getState() === "idle") await _cmdStart(ctx);
-      else ctx.ui.notify(`[remote-pi] Relay already ${_relayStatus()}.`, "info");
+      else ctx.ui.notify(`[pi-tether] Relay already ${_relayStatus()}.`, "info");
       _emitRelayState(true);
       return;
     case "stop":
     case "off":
       if (_getState() === "idle") {
-        ctx.ui.notify("[remote-pi] Relay already disconnected.", "info");
+        ctx.ui.notify("[pi-tether] Relay already disconnected.", "info");
       } else {
         _goIdle("peer_stop");
-        ctx.ui.notify("[remote-pi] Relay disconnected (local mesh untouched).", "info");
+        ctx.ui.notify("[pi-tether] Relay disconnected (local mesh untouched).", "info");
       }
       _emitRelayState(true);
       _refreshFooter(ctx);
@@ -3447,7 +3447,7 @@ async function _cmdRelay(arg: string, ctx: ExtensionContext): Promise<void> {
       return;
     default:
       ctx.ui.notify(
-        "[remote-pi] Usage: /remote-pi relay [start|stop|status|url <http(s) url>]",
+        "[pi-tether] Usage: /pi-tether relay [start|stop|status|url <http(s) url>]",
         "warning",
       );
       return;
@@ -3457,7 +3457,7 @@ async function _cmdRelay(arg: string, ctx: ExtensionContext): Promise<void> {
 // ── Daemon registry commands (plan/26 Wave 1) ─────────────────────────────────
 
 /**
- * `/remote-pi create [<cwd>] [--name <name>]`
+ * `/pi-tether create [<cwd>] [--name <name>]`
  *
  * Promotes a folder to a daemon entry in `~/.pi/remote/daemons.json`. The
  * cwd is **always normalized to an absolute realpath** before storage —
@@ -3465,7 +3465,7 @@ async function _cmdRelay(arg: string, ctx: ExtensionContext): Promise<void> {
  * canonical entry. Relative paths resolve against the Pi process's
  * current working directory, not the slash-command's `ctx.cwd`.
  *
- * Side effects on the cwd's local config (`<cwd>/.pi/remote-pi/config.json`):
+ * Side effects on the cwd's local config (`<cwd>/.pi/pi-tether/config.json`):
  *   - If the config doesn't exist: created with `auto_start_relay=true`
  *     (mandatory for daemons) and `agent_name` from `--name` if provided.
  *   - If the config already exists: left untouched. Re-running `create`
@@ -3481,7 +3481,7 @@ async function _cmdCreate(arg: string, ctx: Pick<ExtensionContext, "ui">): Promi
   const cwdRaw = arg.replace(/--name\s+"[^"]+"|--name\s+\S+/, "").trim();
   if (!cwdRaw) {
     ctx.ui.notify(
-      "[remote-pi] Usage: /remote-pi create <absolute-or-relative-cwd> [--name \"Display name\"]",
+      "[pi-tether] Usage: /pi-tether create <absolute-or-relative-cwd> [--name \"Display name\"]",
       "warning",
     );
     return;
@@ -3491,17 +3491,17 @@ async function _cmdCreate(arg: string, ctx: Pick<ExtensionContext, "ui">): Promi
   try {
     result = addDaemon(cwdRaw, name);
   } catch (err) {
-    ctx.ui.notify(`[remote-pi] create failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] create failed: ${String(err)}`, "error");
     return;
   }
 
-  // No local `.pi/remote-pi/config.json` is written anymore — the name lives
+  // No local `.pi/pi-tether/config.json` is written anymore — the name lives
   // in the registry and the supervisor injects the full config (agent_name,
-  // auto_start_relay true) via REMOTE_PI_DIRECT_CONFIG when it spawns the
+  // auto_start_relay true) via PI_TETHER_DIRECT_CONFIG when it spawns the
   // daemon. The cwd needs no init folder.
 
   ctx.ui.notify(
-    `[remote-pi] Daemon registered: id=${result.id} name="${result.name}" cwd=${result.cwd}`,
+    `[pi-tether] Daemon registered: id=${result.id} name="${result.name}" cwd=${result.cwd}`,
     "info",
   );
 
@@ -3513,25 +3513,25 @@ async function _cmdCreate(arg: string, ctx: Pick<ExtensionContext, "ui">): Promi
   // registration and tell the user it'll boot on the next supervisor start.
   try {
     await callSupervisor({ op: "start", id: result.id });
-    ctx.ui.notify(`[remote-pi] Daemon started: id=${result.id}`, "info");
+    ctx.ui.notify(`[pi-tether] Daemon started: id=${result.id}`, "info");
   } catch (err) {
     if (err instanceof SupervisorOfflineError) {
       ctx.ui.notify(
-        `[remote-pi] Registered, but the supervisor is offline — not running yet. ` +
-        `Run \`remote-pi install\` (or start \`pi-supervisord\`); it auto-starts on the next supervisor boot.`,
+        `[pi-tether] Registered, but the supervisor is offline — not running yet. ` +
+        `Run \`pi-tether install\` (or start \`pi-supervisord\`); it auto-starts on the next supervisor boot.`,
         "warning",
       );
       return;
     }
-    ctx.ui.notify(`[remote-pi] Registered, but auto-start failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] Registered, but auto-start failed: ${String(err)}`, "error");
   }
 }
 
 /**
- * `/remote-pi remove <id>`
+ * `/pi-tether remove <id>`
  *
  * Unregisters a daemon by its 8-hex-char id (the same id printed by
- * `/remote-pi create` and `/remote-pi daemons`). The cwd's local config
+ * `/pi-tether create` and `/pi-tether daemons`). The cwd's local config
  * stays on disk — re-creating later with the same cwd is a no-op
  * because the existing config wins.
  */
@@ -3539,7 +3539,7 @@ async function _cmdRemove(arg: string, ctx: Pick<ExtensionContext, "ui">): Promi
   const id = arg.trim();
   if (!id) {
     ctx.ui.notify(
-      "[remote-pi] Usage: /remote-pi remove <id>. Run /remote-pi daemons to see ids.",
+      "[pi-tether] Usage: /pi-tether remove <id>. Run /pi-tether daemons to see ids.",
       "warning",
     );
     return;
@@ -3554,18 +3554,18 @@ async function _cmdRemove(arg: string, ctx: Pick<ExtensionContext, "ui">): Promi
     const data = await callSupervisor({ op: "unregister", id });
     if (!data.removed) {
       const known = listDaemons().map((d) => d.id).join(", ") || "(none)";
-      ctx.ui.notify(`[remote-pi] No daemon with id "${id}". Known ids: ${known}`, "warning");
+      ctx.ui.notify(`[pi-tether] No daemon with id "${id}". Known ids: ${known}`, "warning");
       return;
     }
     ctx.ui.notify(
-      `[remote-pi] Daemon removed + process stopped: id=${id} cwd=${data.cwd}. ` +
-      `Local config at ${data.cwd}/.pi/remote-pi/config.json was kept.`,
+      `[pi-tether] Daemon removed + process stopped: id=${id} cwd=${data.cwd}. ` +
+      `Local config at ${data.cwd}/.pi/pi-tether/config.json was kept.`,
       "info",
     );
     return;
   } catch (err) {
     if (!(err instanceof SupervisorOfflineError)) {
-      ctx.ui.notify(`[remote-pi] remove failed: ${String(err)}`, "error");
+      ctx.ui.notify(`[pi-tether] remove failed: ${String(err)}`, "error");
       return;
     }
     // Supervisor offline — fall through to registry-only removal below.
@@ -3575,18 +3575,18 @@ async function _cmdRemove(arg: string, ctx: Pick<ExtensionContext, "ui">): Promi
   try {
     result = removeDaemon(id);
   } catch (err) {
-    ctx.ui.notify(`[remote-pi] remove failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] remove failed: ${String(err)}`, "error");
     return;
   }
 
   if (!result.removed) {
     const known = listDaemons().map((d) => d.id).join(", ") || "(none)";
-    ctx.ui.notify(`[remote-pi] No daemon with id "${id}". Known ids: ${known}`, "warning");
+    ctx.ui.notify(`[pi-tether] No daemon with id "${id}". Known ids: ${known}`, "warning");
     return;
   }
 
   ctx.ui.notify(
-    `[remote-pi] Daemon removed from registry: id=${id} cwd=${result.cwd}. ` +
+    `[pi-tether] Daemon removed from registry: id=${id} cwd=${result.cwd}. ` +
     `Supervisor was offline, so any running process was NOT stopped. Local config kept.`,
     "warning",
   );
@@ -3599,7 +3599,7 @@ async function _cmdRemove(arg: string, ctx: Pick<ExtensionContext, "ui">): Promi
 // the raw error, so the user can't get stuck on "what's wrong?".
 
 function _notifyOffline(ctx: Pick<ExtensionContext, "ui">, err: SupervisorOfflineError): void {
-  ctx.ui.notify(`[remote-pi] ${err.message}`, "warning");
+  ctx.ui.notify(`[pi-tether] ${err.message}`, "warning");
 }
 
 function _formatDaemonTable(daemons: DaemonInfo[]): string {
@@ -3614,7 +3614,7 @@ function _formatDaemonTable(daemons: DaemonInfo[]): string {
 }
 
 /**
- * `/remote-pi daemons` — registry + runtime state in one view. When the
+ * `/pi-tether daemons` — registry + runtime state in one view. When the
  * supervisor is offline we still show registry-only output (state =
  * "stopped" everywhere), so the user can see what's configured even
  * before `install`.
@@ -3623,7 +3623,7 @@ async function _cmdDaemonsList(ctx: Pick<ExtensionContext, "ui">): Promise<void>
   if (!(await supervisorOnline())) {
     const registry = listDaemons();
     if (registry.length === 0) {
-      ctx.ui.notify("[remote-pi] No daemons registered. Run /remote-pi create <cwd>.", "info");
+      ctx.ui.notify("[pi-tether] No daemons registered. Run /pi-tether create <cwd>.", "info");
       return;
     }
     const rows = registry.map((d) => {
@@ -3631,25 +3631,25 @@ async function _cmdDaemonsList(ctx: Pick<ExtensionContext, "ui">): Promise<void>
       const name = cfg.agent_name ?? defaultAgentName(d.cwd);
       return `  ${d.id}  ${name}  ${d.cwd}  (supervisor offline)`;
     }).join("\n");
-    ctx.ui.notify(`[remote-pi] Daemons (registry only — run install to bring supervisor up):\n${rows}`, "info");
+    ctx.ui.notify(`[pi-tether] Daemons (registry only — run install to bring supervisor up):\n${rows}`, "info");
     return;
   }
   try {
     const data = await callSupervisor({ op: "list" });
-    ctx.ui.notify(`[remote-pi] Daemons:\n${_formatDaemonTable(data.daemons)}`, "info");
+    ctx.ui.notify(`[pi-tether] Daemons:\n${_formatDaemonTable(data.daemons)}`, "info");
   } catch (err) {
     if (err instanceof SupervisorOfflineError) { _notifyOffline(ctx, err); return; }
-    ctx.ui.notify(`[remote-pi] daemons failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] daemons failed: ${String(err)}`, "error");
   }
 }
 
 async function _cmdDaemonStatus(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
   try {
     const data = await callSupervisor({ op: "status" });
-    ctx.ui.notify(`[remote-pi] Fleet status:\n${_formatDaemonTable(data.daemons)}`, "info");
+    ctx.ui.notify(`[pi-tether] Fleet status:\n${_formatDaemonTable(data.daemons)}`, "info");
   } catch (err) {
     if (err instanceof SupervisorOfflineError) { _notifyOffline(ctx, err); return; }
-    ctx.ui.notify(`[remote-pi] status failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] status failed: ${String(err)}`, "error");
   }
 }
 
@@ -3659,21 +3659,21 @@ async function _cmdDaemonStart(ctx: Pick<ExtensionContext, "ui">, id?: string): 
       const data = await callSupervisor({ op: "start", id });
       ctx.ui.notify(
         data.started
-          ? `[remote-pi] Started daemon ${id} (${data.state}).`
-          : `[remote-pi] Daemon ${id} already ${data.state}.`,
+          ? `[pi-tether] Started daemon ${id} (${data.state}).`
+          : `[pi-tether] Daemon ${id} already ${data.state}.`,
         "info",
       );
       return;
     }
     const data = await callSupervisor({ op: "start_all" });
     ctx.ui.notify(
-      `[remote-pi] Started ${data.started.length} daemon(s), ` +
+      `[pi-tether] Started ${data.started.length} daemon(s), ` +
       `${data.already_running.length} already running.`,
       "info",
     );
   } catch (err) {
     if (err instanceof SupervisorOfflineError) { _notifyOffline(ctx, err); return; }
-    ctx.ui.notify(`[remote-pi] start failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] start failed: ${String(err)}`, "error");
   }
 }
 
@@ -3683,21 +3683,21 @@ async function _cmdDaemonStop(ctx: Pick<ExtensionContext, "ui">, id?: string): P
       const data = await callSupervisor({ op: "stop", id });
       ctx.ui.notify(
         data.stopped
-          ? `[remote-pi] Stopped daemon ${id}.`
-          : `[remote-pi] Daemon ${id} already ${data.state}.`,
+          ? `[pi-tether] Stopped daemon ${id}.`
+          : `[pi-tether] Daemon ${id} already ${data.state}.`,
         "info",
       );
       return;
     }
     const data = await callSupervisor({ op: "stop_all" });
     ctx.ui.notify(
-      `[remote-pi] Stopped ${data.stopped.length} daemon(s), ` +
+      `[pi-tether] Stopped ${data.stopped.length} daemon(s), ` +
       `${data.already_stopped.length} already stopped.`,
       "info",
     );
   } catch (err) {
     if (err instanceof SupervisorOfflineError) { _notifyOffline(ctx, err); return; }
-    ctx.ui.notify(`[remote-pi] stop failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] stop failed: ${String(err)}`, "error");
   }
 }
 
@@ -3705,19 +3705,19 @@ async function _cmdDaemonRestart(ctx: Pick<ExtensionContext, "ui">, id?: string)
   try {
     if (id) {
       const data = await callSupervisor({ op: "restart", id });
-      ctx.ui.notify(`[remote-pi] Restarted daemon ${id} (${data.state}).`, "info");
+      ctx.ui.notify(`[pi-tether] Restarted daemon ${id} (${data.state}).`, "info");
       return;
     }
     const data = await callSupervisor({ op: "restart_all" });
-    ctx.ui.notify(`[remote-pi] Restarted ${data.restarted.length} daemon(s).`, "info");
+    ctx.ui.notify(`[pi-tether] Restarted ${data.restarted.length} daemon(s).`, "info");
   } catch (err) {
     if (err instanceof SupervisorOfflineError) { _notifyOffline(ctx, err); return; }
-    ctx.ui.notify(`[remote-pi] restart failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] restart failed: ${String(err)}`, "error");
   }
 }
 
 /**
- * `/remote-pi daemon send <id> "<text>"` — injects a prompt into a
+ * `/pi-tether daemon send <id> "<text>"` — injects a prompt into a
  * running daemon via its RPC stdin. The agent processes the prompt as
  * if a user typed it; output flows back via the relay/mesh, not here.
  *
@@ -3730,7 +3730,7 @@ async function _cmdDaemonSend(arg: string, ctx: Pick<ExtensionContext, "ui">): P
   const m = arg.match(/^(\S+)\s+(?:"([^"]*)"|(.*))$/);
   if (!m) {
     ctx.ui.notify(
-      "[remote-pi] Usage: /remote-pi daemon send <id> \"<prompt text>\"",
+      "[pi-tether] Usage: /pi-tether daemon send <id> \"<prompt text>\"",
       "warning",
     );
     return;
@@ -3738,19 +3738,19 @@ async function _cmdDaemonSend(arg: string, ctx: Pick<ExtensionContext, "ui">): P
   const id = m[1]!;
   const text = (m[2] ?? m[3] ?? "").trim();
   if (!text) {
-    ctx.ui.notify("[remote-pi] daemon send: prompt text is empty.", "warning");
+    ctx.ui.notify("[pi-tether] daemon send: prompt text is empty.", "warning");
     return;
   }
   try {
     const data = await callSupervisor({ op: "send", id, text });
     if (data.delivered) {
-      ctx.ui.notify(`[remote-pi] Sent to ${id}: ${text.slice(0, 60)}${text.length > 60 ? "…" : ""}`, "info");
+      ctx.ui.notify(`[pi-tether] Sent to ${id}: ${text.slice(0, 60)}${text.length > 60 ? "…" : ""}`, "info");
     } else {
-      ctx.ui.notify(`[remote-pi] daemon ${id} did not accept the prompt (not running?)`, "warning");
+      ctx.ui.notify(`[pi-tether] daemon ${id} did not accept the prompt (not running?)`, "warning");
     }
   } catch (err) {
     if (err instanceof SupervisorOfflineError) { _notifyOffline(ctx, err); return; }
-    ctx.ui.notify(`[remote-pi] daemon send failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] daemon send failed: ${String(err)}`, "error");
   }
 }
 
@@ -3766,7 +3766,7 @@ function _tokenizeArgs(s: string): string[] {
 }
 
 /**
- * `/remote-pi cron <add|list|remove|enable|disable|run|log>` — schedules
+ * `/pi-tether cron <add|list|remove|enable|disable|run|log>` — schedules
  * recurring prompts to daemons via the supervisor. All subcommands require the
  * supervisor running (offline → friendly notice, not a crash).
  */
@@ -3787,18 +3787,18 @@ async function _cmdCron(arg: string, ctx: Pick<ExtensionContext, "ui">): Promise
       case "run":     return await _cronRun(rest.trim(), ctx);
       case "log":     return await _cronLog(rest, ctx);
       default:
-        ctx.ui.notify("[remote-pi] Usage: /remote-pi cron <add|list|remove|enable|disable|run|log>", "warning");
+        ctx.ui.notify("[pi-tether] Usage: /pi-tether cron <add|list|remove|enable|disable|run|log>", "warning");
     }
   } catch (err) {
     if (err instanceof SupervisorOfflineError) {
       ctx.ui.notify(
-        "[remote-pi] Cron needs the supervisor running. Run `remote-pi install` " +
+        "[pi-tether] Cron needs the supervisor running. Run `pi-tether install` " +
         "(or start `pi-supervisord`).",
         "warning",
       );
       return;
     }
-    ctx.ui.notify(`[remote-pi] cron ${sub || "list"} failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] cron ${sub || "list"} failed: ${String(err)}`, "error");
   }
 }
 
@@ -3820,7 +3820,7 @@ async function _cronAdd(rest: string, ctx: Pick<ExtensionContext, "ui">): Promis
   const [daemonId, schedule, prompt] = pos;
   if (!daemonId || !schedule || !prompt) {
     ctx.ui.notify(
-      '[remote-pi] Usage: /remote-pi cron add <daemonId> "<cron-expr>" "<prompt>" ' +
+      '[pi-tether] Usage: /pi-tether cron add <daemonId> "<cron-expr>" "<prompt>" ' +
       "[--tz Area/City] [--wake] [--no-skip-busy] [--catchup]",
       "warning",
     );
@@ -3835,7 +3835,7 @@ async function _cronAdd(rest: string, ctx: Pick<ExtensionContext, "ui">): Promis
   if (catchup) req.catchup = true;
   const data = await callSupervisor(req);
   ctx.ui.notify(
-    `[remote-pi] Cron ${data.job.id} added → daemon ${daemonId}: "${schedule}"` +
+    `[pi-tether] Cron ${data.job.id} added → daemon ${daemonId}: "${schedule}"` +
     `${tz ? ` (${tz})` : ""}. Next run: ${data.job.next_run ?? "?"}`,
     "info",
   );
@@ -3844,14 +3844,14 @@ async function _cronAdd(rest: string, ctx: Pick<ExtensionContext, "ui">): Promis
 async function _cronList(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
   const data = await callSupervisor({ op: "cron_list" });
   if (data.jobs.length === 0) {
-    ctx.ui.notify("[remote-pi] No cron jobs.", "info");
+    ctx.ui.notify("[pi-tether] No cron jobs.", "info");
     return;
   }
   const lines = data.jobs.map((j) =>
     `${j.enabled ? "✓" : "✗"} ${j.id}  "${j.schedule}"${j.tz ? ` (${j.tz})` : ""}  → ${j.daemon_id}  ` +
     `next:${j.next_run ?? "?"}  last:${j.last_status ?? "—"}${j.last_run ? `@${j.last_run}` : ""}`,
   );
-  ctx.ui.notify(`[remote-pi] Cron jobs (${data.jobs.length}):\n${lines.join("\n")}`, "info");
+  ctx.ui.notify(`[pi-tether] Cron jobs (${data.jobs.length}):\n${lines.join("\n")}`, "info");
 }
 
 async function _cronMutate(
@@ -3860,16 +3860,16 @@ async function _cronMutate(
   ctx: Pick<ExtensionContext, "ui">,
 ): Promise<void> {
   if (!jobId) {
-    ctx.ui.notify(`[remote-pi] Usage: /remote-pi cron ${req.op === "cron_remove" ? "remove" : "enable|disable"} <jobId>`, "warning");
+    ctx.ui.notify(`[pi-tether] Usage: /pi-tether cron ${req.op === "cron_remove" ? "remove" : "enable|disable"} <jobId>`, "warning");
     return;
   }
   if (req.op === "cron_remove") {
     const data = await callSupervisor(req);
-    ctx.ui.notify(data.removed ? `[remote-pi] Cron ${jobId} removed.` : `[remote-pi] No cron job ${jobId}.`, data.removed ? "info" : "warning");
+    ctx.ui.notify(data.removed ? `[pi-tether] Cron ${jobId} removed.` : `[pi-tether] No cron job ${jobId}.`, data.removed ? "info" : "warning");
   } else {
     const data = await callSupervisor(req);
     ctx.ui.notify(
-      data.updated ? `[remote-pi] Cron ${jobId} ${data.enabled ? "enabled" : "disabled"}.` : `[remote-pi] No cron job ${jobId}.`,
+      data.updated ? `[pi-tether] Cron ${jobId} ${data.enabled ? "enabled" : "disabled"}.` : `[pi-tether] No cron job ${jobId}.`,
       data.updated ? "info" : "warning",
     );
   }
@@ -3877,11 +3877,11 @@ async function _cronMutate(
 
 async function _cronRun(jobId: string, ctx: Pick<ExtensionContext, "ui">): Promise<void> {
   if (!jobId) {
-    ctx.ui.notify("[remote-pi] Usage: /remote-pi cron run <jobId>", "warning");
+    ctx.ui.notify("[pi-tether] Usage: /pi-tether cron run <jobId>", "warning");
     return;
   }
   const data = await callSupervisor({ op: "cron_run", job_id: jobId });
-  ctx.ui.notify(`[remote-pi] Cron ${jobId} fired now → ${data.result}`, "info");
+  ctx.ui.notify(`[pi-tether] Cron ${jobId} fired now → ${data.result}`, "info");
 }
 
 async function _cronLog(rest: string, ctx: Pick<ExtensionContext, "ui">): Promise<void> {
@@ -3897,13 +3897,13 @@ async function _cronLog(rest: string, ctx: Pick<ExtensionContext, "ui">): Promis
   if (jobId) req.job_id = jobId;
   const data = await callSupervisor(req);
   if (data.entries.length === 0) {
-    ctx.ui.notify("[remote-pi] No cron log entries.", "info");
+    ctx.ui.notify("[pi-tether] No cron log entries.", "info");
     return;
   }
   const lines = data.entries.map((e) =>
     `${new Date(e.ts).toISOString()}  ${e.fired ? "▶" : "∅"} ${e.result}  ${e.job_id} → ${e.daemon_id}  ${e.prompt_preview}`,
   );
-  ctx.ui.notify(`[remote-pi] Cron log (last ${data.entries.length}):\n${lines.join("\n")}`, "info");
+  ctx.ui.notify(`[pi-tether] Cron log (last ${data.entries.length}):\n${lines.join("\n")}`, "info");
 }
 
 // ── Install/uninstall the supervisor service (plan/26 W3) ────────────────────
@@ -3911,19 +3911,19 @@ async function _cronLog(rest: string, ctx: Pick<ExtensionContext, "ui">): Promis
 // Installs `pi-supervisord` as a user-level system service (systemd
 // `--user` unit on Linux, launchd LaunchAgent on macOS). Once installed:
 //   - Supervisor starts at login + survives reboots.
-//   - `remote-pi daemon start/stop/send/...` work without manually
+//   - `pi-tether daemon start/stop/send/...` work without manually
 //     spawning the supervisor.
 // Uninstall is the inverse — leaves the registry (`daemons.json`) intact,
 // so re-installing later picks up where you left off.
 
 /**
- * `linkCli` controls whether we symlink `remote-pi` + `pi-supervisord`
+ * `linkCli` controls whether we symlink `pi-tether` + `pi-supervisord`
  * into `~/.local/bin/`. The slash-command path passes `true` (user is
- * inside Pi's TUI — they installed via `pi install npm:remote-pi` and
+ * inside Pi's TUI — they installed via `pi install npm:pi-tether` and
  * need us to expose the CLI for them). The standalone-CLI path passes
  * `false` because the user is already running our binary from PATH (they
- * did `npm install -g remote-pi`), so re-linking would point their
- * `remote-pi` at the Pi-extension copy and diverge on upgrades.
+ * did `npm install -g pi-tether`), so re-linking would point their
+ * `pi-tether` at the Pi-extension copy and diverge on upgrades.
  */
 /** Returns true on success, false when install failed (so the standalone CLI
  *  can exit non-zero — e.g. the Cockpit / CI detect failure by exit code).
@@ -3934,7 +3934,7 @@ function _cmdInstall(ctx: Pick<ExtensionContext, "ui">, opts: { linkCli?: boolea
   try {
     const result = installService();
     const sections = [
-      `[remote-pi] Supervisor service installed (${result.platform}).`,
+      `[pi-tether] Supervisor service installed (${result.platform}).`,
       `  Unit: ${result.unitPath}`,
       `  Steps:\n${result.log.map((l) => "    " + l).join("\n")}`,
     ];
@@ -3949,13 +3949,13 @@ function _cmdInstall(ctx: Pick<ExtensionContext, "ui">, opts: { linkCli?: boolea
         if (process.platform === "win32") {
           sections.push(
             `  ⚠ ${link.binDir} was just added to your user PATH (it wasn't there yet).`,
-            `    Open a NEW terminal and run \`remote-pi daemons\` to verify.`,
+            `    Open a NEW terminal and run \`pi-tether daemons\` to verify.`,
           );
         } else {
           sections.push(
             `  ⚠ ${link.binDir} is not on $PATH yet. Add this line to ~/.zshrc / ~/.bashrc:`,
             `      export PATH="$HOME/.local/bin:$PATH"`,
-            `    Then open a new terminal and run \`remote-pi daemons\` to verify.`,
+            `    Then open a new terminal and run \`pi-tether daemons\` to verify.`,
           );
         }
       }
@@ -3963,7 +3963,7 @@ function _cmdInstall(ctx: Pick<ExtensionContext, "ui">, opts: { linkCli?: boolea
     ctx.ui.notify(sections.join("\n"), "info");
     return true;
   } catch (err) {
-    ctx.ui.notify(`[remote-pi] install failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] install failed: ${String(err)}`, "error");
     return false;
   }
 }
@@ -3973,7 +3973,7 @@ function _cmdUninstall(ctx: Pick<ExtensionContext, "ui">, opts: { linkCli?: bool
   try {
     const result = uninstallService();
     const sections = [
-      `[remote-pi] Supervisor service uninstalled (${result.platform}).`,
+      `[pi-tether] Supervisor service uninstalled (${result.platform}).`,
       `  Unit: ${result.unitPath} (${result.removed ? "removed" : "not present"})`,
       `  Steps:\n${result.log.map((l) => "    " + l).join("\n")}`,
       `  Note: daemons registry (~/.pi/remote/daemons.json) kept — re-install restores everything.`,
@@ -3989,7 +3989,7 @@ function _cmdUninstall(ctx: Pick<ExtensionContext, "ui">, opts: { linkCli?: bool
     }
     ctx.ui.notify(sections.join("\n"), "info");
   } catch (err) {
-    ctx.ui.notify(`[remote-pi] uninstall failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] uninstall failed: ${String(err)}`, "error");
   }
 }
 
@@ -4069,7 +4069,7 @@ function _wakeAgent(
 ): WakeAgentResult {
   if (!_pi) {
     const detail = "agent session not bound yet";
-    console.error(`[remote-pi] ${label}: ${detail} — message dropped`);
+    console.error(`[pi-tether] ${label}: ${detail} — message dropped`);
     return { ok: false, detail };
   }
   try {
@@ -4080,8 +4080,8 @@ function _wakeAgent(
     return { ok: true };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
-    console.error(`[remote-pi] ${label}: agent rejected incoming message: ${detail}`);
-    _safeNotify(`[remote-pi] failed to process incoming message: ${detail}`, "error");
+    console.error(`[pi-tether] ${label}: agent rejected incoming message: ${detail}`);
+    _safeNotify(`[pi-tether] failed to process incoming message: ${detail}`, "error");
     return { ok: false, detail };
   }
 }
@@ -4110,7 +4110,7 @@ function _meshMessageForAgent(env: MeshEnvelope) {
     ? "(This is a reply to a previous message of yours.)"
     : `(If a reply is expected, call agent_send with to="${env.from}" and re="${env.id}".)`;
   return {
-    customType: "remote-pi:mesh-message",
+    customType: "pi-tether:mesh-message",
     content: `${header}\n${bodyText}\n\n${footer}`,
     display: true,
   };
@@ -4142,8 +4142,8 @@ function _scheduleMeshMessageDrain(): void {
       _agentRunActive = false;
       _pendingMeshMessages = [...batch.slice(delivered), ..._pendingMeshMessages];
       const detail = err instanceof Error ? err.message : String(err);
-      console.error(`[remote-pi] queued mesh delivery failed: ${detail}`);
-      _safeNotify(`[remote-pi] failed to process queued mesh messages: ${detail}`, "error");
+      console.error(`[pi-tether] queued mesh delivery failed: ${detail}`);
+      _safeNotify(`[pi-tether] failed to process queued mesh messages: ${detail}`, "error");
     }
   });
 }
@@ -4162,7 +4162,7 @@ function _deliverMeshMessageToAgent(env: MeshEnvelope): void {
   _broadcastToActive({ type: "tool_result", tool_call_id: toolCallId, result: { from: env.from, message: bodyText } });
 
   if (!_pi) {
-    console.error(`[remote-pi] agent-network message from "${env.from}": agent session not bound yet — message dropped`);
+    console.error(`[pi-tether] agent-network message from "${env.from}": agent session not bound yet — message dropped`);
     return;
   }
   _pendingMeshMessages.push(env);
@@ -4194,7 +4194,7 @@ async function _cmdJoin(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<void
   const agentName = _lockedName ?? requestedName;
 
   if (_meshNode) {
-    ctx.ui.notify("[remote-pi] Already on the local mesh.", "warning");
+    ctx.ui.notify("[pi-tether] Already on the local mesh.", "warning");
     return;
   }
   const joinGeneration = ++_meshJoinGeneration;
@@ -4215,7 +4215,7 @@ async function _cmdJoin(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<void
     name: agentName,
     cwd: canonCwd,
     auditPath: audit,
-    takeoverExisting: process.env["REMOTE_PI_DAEMON"] === "1",
+    takeoverExisting: process.env["PI_TETHER_DAEMON"] === "1",
   });
 
   peer.onMessage((env) => {
@@ -4309,7 +4309,7 @@ async function _cmdJoin(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<void
     // name (wizard / explicit `agent_name`) already lives in config or re-derives
     // from `basename(cwd)`; the event above carries the live `#N` for the UI.
     _pi?.sendMessage({
-      customType: "remote-pi:name-assigned",
+      customType: "pi-tether:name-assigned",
       content: assigned === requestedName
         ? `Mesh name: ${assigned}`
         : `Mesh name reassigned: "${requestedName}" → "${assigned}" (collision)`,
@@ -4317,7 +4317,7 @@ async function _cmdJoin(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<void
       display: false,
     });
     ctx.ui.notify(
-      `[remote-pi] Joined local mesh as "${assigned}" (${peer.currentRole()})`,
+      `[pi-tether] Joined local mesh as "${assigned}" (${peer.currentRole()})`,
       "info",
     );
     _refreshFooter(ctx);
@@ -4332,7 +4332,7 @@ async function _cmdJoin(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<void
       try { await peer.close(); } catch { /* best-effort */ }
       return;
     }
-    ctx.ui.notify(`[remote-pi] join failed: ${String(err)}`, "error");
+    ctx.ui.notify(`[pi-tether] join failed: ${String(err)}`, "error");
   }
 }
 
@@ -4456,7 +4456,7 @@ export function _routeClientMessageFrom(
       if (msg.images && msg.images.length > 0) {
         void _deliverImageUserMessage(sender, msg, shouldSteer).catch((error) => {
           const detail = error instanceof Error ? error.message : String(error);
-          console.error(`[remote-pi] failed delivering image message id=${msg.id}: ${detail}`);
+          console.error(`[pi-tether] failed delivering image message id=${msg.id}: ${detail}`);
         });
         break;
       }
@@ -4468,7 +4468,7 @@ export function _routeClientMessageFrom(
       }
       // Always include a streaming delivery mode for app-originated messages.
       // The SDK ignores `deliverAs` when idle, but requires it when a turn is
-      // already running. This avoids a race where Remote Pi's mirror has not
+      // already running. This avoids a race where Pi Tether's mirror has not
       // seen turn_start/currentTurnId yet but the SDK is already busy.
       const wake = _wakeAgent(
         msg.text,
@@ -4517,8 +4517,8 @@ export function _routeClientMessageFrom(
       break;
     case "session_new": {
       const actionCtx = _lastCtx as ActionCtx | null;
-      const daemonMode = process.env["REMOTE_PI_DAEMON"] === "1";
-      // Fresh Pi session via the supervisor: ack, clear remote-pi's mirror, then
+      const daemonMode = process.env["PI_TETHER_DAEMON"] === "1";
+      // Fresh Pi session via the supervisor: ack, clear pi-tether's mirror, then
       // exit with the private code so the supervisor relaunches without
       // --continue → a genuinely fresh session. Used when there's NO command ctx
       // AND as recovery when the captured _lastCtx has gone STALE after an
@@ -5002,7 +5002,7 @@ export function _mapAgentMessagesToEvents(
 // ── Standalone CLI ────────────────────────────────────────────────────────────
 
 /**
- * `remote-pi restart-supervisor` — restarts the `pi-supervisord` PROCESS
+ * `pi-tether restart-supervisor` — restarts the `pi-supervisord` PROCESS
  * (not the daemons). The supervisor is a long-running Node process with no
  * hot-reload, so after a `dist` rebuild the old code keeps running until the
  * process is restarted. The Cockpit "Restart supervisor" button shells out to
@@ -5036,7 +5036,7 @@ function _restartSupervisor(): void {
   const steps = _restartSupervisorCommand(process.platform, uid);
   if (!steps) {
     console.error(
-      `[remote-pi] restart-supervisor is not supported on '${process.platform}' yet. ` +
+      `[pi-tether] restart-supervisor is not supported on '${process.platform}' yet. ` +
       "Restart pi-supervisord manually.",
     );
     process.exit(1);
@@ -5045,16 +5045,16 @@ function _restartSupervisor(): void {
     const r = spawnSync(step.cmd, step.args, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
     if (r.error) {
       if (step.ignoreFailure) continue;
-      console.error(`[remote-pi] restart-supervisor failed: ${step.cmd} not runnable (${r.error.message}). Is the service installed? Run \`remote-pi install\`.`);
+      console.error(`[pi-tether] restart-supervisor failed: ${step.cmd} not runnable (${r.error.message}). Is the service installed? Run \`pi-tether install\`.`);
       process.exit(1);
     }
     if (r.status !== 0 && !step.ignoreFailure) {
       const detail = (r.stderr || r.stdout || "").trim();
-      console.error(`[remote-pi] restart-supervisor failed (${step.cmd} exited ${r.status})${detail ? `: ${detail}` : ""}.`);
+      console.error(`[pi-tether] restart-supervisor failed (${step.cmd} exited ${r.status})${detail ? `: ${detail}` : ""}.`);
       process.exit(r.status === null ? 1 : r.status);
     }
   }
-  console.log("[remote-pi] Supervisor restarted.");
+  console.log("[pi-tether] Supervisor restarted.");
 }
 
 function _isDirectRun(): boolean {
@@ -5067,7 +5067,7 @@ function _isDirectRun(): boolean {
 
 /**
  * Read-only probe of the local UDS broker for the mesh roster, backing
- * `remote-pi peers`. Opens a raw connection to `sockPath`, sends a single
+ * `pi-tether peers`. Opens a raw connection to `sockPath`, sends a single
  * unregistered `list_peers` request, and resolves with the peer names from the
  * broker's reply (local UDS peers + cross-PC `<pc>:<peer>` entries).
  *
@@ -5129,7 +5129,7 @@ if (_isDirectRun()) {
     const peers = (await listPeers())
       .map(_inspectPeerRecord)
       .filter((peer): peer is InspectedPeerRecord => peer !== null);
-    if (peers.length === 0) { console.log("[remote-pi] No peers"); }
+    if (peers.length === 0) { console.log("[pi-tether] No peers"); }
     else {
       for (const peer of peers) {
         console.log(`• ${peer.rawHandle.slice(0, 8)} — ${peer.record.name}`);
@@ -5166,7 +5166,7 @@ if (_isDirectRun()) {
       console.log(`Relay set to ${raw}`);
     }
   } else if (subcmd === "create") {
-    // Standalone: `remote-pi create <cwd> [--name "X"]`. The shell already
+    // Standalone: `pi-tether create <cwd> [--name "X"]`. The shell already
     // split the args and stripped the outer quotes, so an arg like
     // `Tmp Agent` arrives as a single element with embedded space. Re-add
     // quotes around any arg containing whitespace so the regex-based
@@ -5187,7 +5187,7 @@ if (_isDirectRun()) {
     const stubCtx = { ui: { notify: (msg: string) => console.log(msg) } as unknown as ExtensionContext["ui"] };
     await _cmdDaemonsList(stubCtx);
   } else if (subcmd === "daemon") {
-    // `remote-pi daemon <op> [args]`. Reuse the fleet-ops handlers — they
+    // `pi-tether daemon <op> [args]`. Reuse the fleet-ops handlers — they
     // already accept a minimal ctx with `notify`.
     const op = cliArgs[0] ?? "";
     const rest = cliArgs.slice(1).map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(" ");
@@ -5198,10 +5198,10 @@ if (_isDirectRun()) {
     else if (op === "status")  { await _cmdDaemonStatus(stubCtx); }
     else if (op === "send")    { await _cmdDaemonSend(rest, stubCtx); }
     else {
-      console.log("Usage: remote-pi daemon <start|stop|restart [<id>]|status|send <id> \"<text>\">");
+      console.log("Usage: pi-tether daemon <start|stop|restart [<id>]|status|send <id> \"<text>\">");
     }
   } else if (subcmd === "cron") {
-    // `remote-pi cron <op> [args]`. Re-quote args with spaces so the shared
+    // `pi-tether cron <op> [args]`. Re-quote args with spaces so the shared
     // parser sees the same shape as a Pi slash prompt.
     const joined = cliArgs.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(" ");
     const stubCtx = { ui: { notify: (msg: string) => console.log(msg) } as unknown as ExtensionContext["ui"] };
@@ -5214,15 +5214,15 @@ if (_isDirectRun()) {
     // Broker._tryObserverProbe). Null = no broker reachable on this machine.
     const peers = await probeListPeers(sessionSockPath(LOCAL_SESSION_NAME));
     if (peers === null) {
-      console.log("[remote-pi] Mesh offline — no agent is running on this machine.");
+      console.log("[pi-tether] Mesh offline — no agent is running on this machine.");
     } else {
-      console.log(`[remote-pi] peers:\n${formatPeerInventory(peers)}`);
+      console.log(`[pi-tether] peers:\n${formatPeerInventory(peers)}`);
     }
   } else if (subcmd === "claude") {
     await _cmdClaudeCli(cliArgs);
   } else if (subcmd === "install") {
-    // CLI mode = user installed via `npm install -g remote-pi`, so the
-    // `remote-pi` / `pi-supervisord` bins are already on $PATH via npm's
+    // CLI mode = user installed via `npm install -g pi-tether`, so the
+    // `pi-tether` / `pi-supervisord` bins are already on $PATH via npm's
     // global prefix. Explicit `linkCli: false` so we never stomp those
     // with symlinks pointing at a parallel Pi-extension install.
     const stubCtx = { ui: { notify: (msg: string) => console.log(msg) } as unknown as ExtensionContext["ui"] };
@@ -5233,17 +5233,17 @@ if (_isDirectRun()) {
     const stubCtx = { ui: { notify: (msg: string) => console.log(msg) } as unknown as ExtensionContext["ui"] };
     // `linkCli: true` even from the CLI: unlinking is ALWAYS safe and must run
     // regardless of how install ran. `unlinkCliBinaries` only removes OUR
-    // reserved symlinks (`remote-pi` / `pi-supervisord`) under `~/.local/bin`;
+    // reserved symlinks (`pi-tether` / `pi-supervisord`) under `~/.local/bin`;
     // npm-global bins live in a different prefix and are never touched. So a
-    // user who installed via the TUI (`/remote-pi install`, which links) and
+    // user who installed via the TUI (`/pi-tether install`, which links) and
     // uninstalls from a shell still gets the links cleaned up — the asymmetry
-    // that left an orphaned `~/.local/bin/remote-pi` behind.
+    // that left an orphaned `~/.local/bin/pi-tether` behind.
     _cmdUninstall(stubCtx, { linkCli: true });
   } else if (subcmd === "restart-supervisor") {
     _restartSupervisor();
   } else {
     console.log([
-      "Usage: remote-pi <command>",
+      "Usage: pi-tether <command>",
       "",
       "Daemon registry:",
       "  create <cwd> [--name \"Name\"]   Register a folder as a daemon",
@@ -5278,7 +5278,7 @@ if (_isDirectRun()) {
   }
 }
 
-// ── `remote-pi claude` — launch Claude Code connected to the mesh ─────────────
+// ── `pi-tether claude` — launch Claude Code connected to the mesh ─────────────
 
 /**
  * Resolve the packaged agent-network skill path
@@ -5295,7 +5295,7 @@ function _agentNetworkSkillPath(): string | null {
 }
 
 async function _cmdClaudeCli(args: string[]): Promise<void> {
-  // Contract: `remote-pi claude [cwd] [claude-flags...]`. The optional cwd is
+  // Contract: `pi-tether claude [cwd] [claude-flags...]`. The optional cwd is
   // ONLY the leading positional (first token, not a flag); everything after it
   // is forwarded verbatim to the `claude` binary (e.g. `--resume`, `-c`,
   // `-p "prompt"`). Restricting cwd to the leading token avoids mistaking a
@@ -5307,7 +5307,7 @@ async function _cmdClaudeCli(args: string[]): Promise<void> {
   // Wizard when no local config exists
   if (!localConfigExists(targetCwd)) {
     const suggested = defaultAgentName(targetCwd);
-    process.stdout.write(`\n[remote-pi] No config found for ${targetCwd}\n`);
+    process.stdout.write(`\n[pi-tether] No config found for ${targetCwd}\n`);
     process.stdout.write("Let's set up this agent.\n\n");
 
     const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -5316,7 +5316,7 @@ async function _cmdClaudeCli(args: string[]): Promise<void> {
     );
 
     saveLocalConfig(targetCwd, { agent_name: agentName, auto_start_relay: true });
-    process.stdout.write(`[remote-pi] Config saved: agent="${agentName}"\n\n`);
+    process.stdout.write(`[pi-tether] Config saved: agent="${agentName}"\n\n`);
   }
 
   // Resolve mesh server script path (dist/mcp/mesh_server.js)
@@ -5325,14 +5325,14 @@ async function _cmdClaudeCli(args: string[]): Promise<void> {
   const meshServerPath = resolve(distRoot, "mcp/mesh_server.js");
 
   if (!existsSync(meshServerPath)) {
-    console.log(`[remote-pi] mesh server not found at ${meshServerPath}. Run pnpm build first.`);
+    console.log(`[pi-tether] mesh server not found at ${meshServerPath}. Run pnpm build first.`);
     process.exit(1);
   }
 
   const absCwd = resolve(targetCwd);
-  const SERVER_NAME = "remote-pi-mesh";
+  const SERVER_NAME = "pi-tether-mesh";
 
-  // The mesh MCP must be visible ONLY inside a `remote-pi claude` session — a
+  // The mesh MCP must be visible ONLY inside a `pi-tether claude` session — a
   // plain `claude` in the same repo must NOT inherit it (otherwise every
   // ordinary session silently joins the mesh as a stray agent).
   //
@@ -5358,8 +5358,8 @@ async function _cmdClaudeCli(args: string[]): Promise<void> {
   // empirically — NOT the git root, NOT CLAUDE_PROJECT_DIR). We spawn claude
   // with `cwd: absCwd`, the MCP child inherits it, so the server self-identifies
   // as the right agent without leaking that path to any other session.
-  // Unique per pid so concurrent `remote-pi claude` launches don't collide.
-  const mcpConfigPath = join(tmpdir(), `remote-pi-mesh-mcp-${process.pid}.json`);
+  // Unique per pid so concurrent `pi-tether claude` launches don't collide.
+  const mcpConfigPath = join(tmpdir(), `pi-tether-mesh-mcp-${process.pid}.json`);
   writeFileSync(mcpConfigPath, JSON.stringify({
     mcpServers: {
       [SERVER_NAME]: { command: process.execPath, args: [meshServerPath] },
@@ -5367,7 +5367,7 @@ async function _cmdClaudeCli(args: string[]): Promise<void> {
   }));
 
   // Inject the agent-network protocol as a system prompt instead of deploying a
-  // skill file into ~/.claude. Anyone running `remote-pi claude` is here to use
+  // skill file into ~/.claude. Anyone running `pi-tether claude` is here to use
   // the mesh, so load the protocol unconditionally — no lazy skill gating, no
   // global skills-dir pollution, and the packaged file is the single source of
   // truth shared with the Pi runtime. Skipped only if the file is missing.

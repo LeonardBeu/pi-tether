@@ -1208,7 +1208,7 @@ describe("ACK protocol (plan/25 Wave 0)", () => {
     await orq.leave(); await a.leave(); await b.leave();
   });
 
-  // ── `remote-pi peers` observer probe (read-only roster) ─────────────────────
+  // ── `pi-tether peers` observer probe (read-only roster) ─────────────────────
 
   test("unregistered list_peers probe returns the roster without joining", async () => {
     const sock = tmpSock();
@@ -1314,7 +1314,7 @@ describe("plan/38 — address encoder + name migration (pure)", () => {
   test("migrateAgentName strips a frozen #N and the legacy parent/folder shape", () => {
     expect(migrateAgentName("backend")).toBe("backend");
     expect(migrateAgentName("backend#2")).toBe("backend");       // frozen runtime suffix
-    expect(migrateAgentName("Projects/remote_pi")).toBe("remote_pi");  // legacy parent/folder
+    expect(migrateAgentName("Projects/pi_tether")).toBe("pi_tether");  // legacy parent/folder
     expect(migrateAgentName("myapp/backend#3")).toBe("backend");  // both at once
     expect(migrateAgentName("")).toBeUndefined();
     expect(migrateAgentName("#2")).toBeUndefined();
