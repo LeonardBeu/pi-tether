@@ -1,11 +1,36 @@
 # Changelog
 
-All notable changes to Remote Pi are documented in this file.
+All notable changes to Pi Tether are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 For the canonical protocol specification, see [PROTOCOL.md](PROTOCOL.md).
+
+---
+
+## [0.1.0] - 2026-12-18
+
+First versioned release of the Pi Tether fork. Versioning restarts here; all
+legacy tags were wiped.
+
+### Added
+
+- Windows-safe extension test suite (junction symlinks, pipe-flush polling)
+- `.orchestration/contracts/fixtures` (31 protocol fixtures) and root `.gitignore`
+
+### Changed
+
+- Project renamed Remote Pi → **Pi Tether** (`pi-tether`): npm package name,
+  Flutter plugin `remote_pi_identity` → `pi_tether_identity` (Kotlin package
+  `dev.pitether`, classes `PiTetherIdentityPlugin`), display names, docs, workflows
+- Forked from [jacobaraujo7/remote_pi](https://github.com/jacobaraujo7/remote_pi)
+  (upstream credited via the GitHub fork relationship)
+
+### Removed
+
+- From the forked history (git filter-repo): `cockpit/`, `site/`, rp-s3 hosting,
+  branding, and every legacy tag — the fork keeps app + pi-extension + relay only
 
 ---
 
