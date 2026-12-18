@@ -30,7 +30,7 @@ describe("roomIdForCwd", () => {
     mkdirSync(real);
     writeFileSync(join(real, "marker"), "x");
     const link = join(tmp, "link");
-    symlinkSync(real, link);
+    symlinkSync(real, link, process.platform === "win32" ? "junction" : "dir");
 
     expect(roomIdForCwd(real)).toBe(roomIdForCwd(link));
   });
@@ -73,7 +73,7 @@ describe("roomIdFor (plan/41 — App↔Pi room per (cwd, name))", () => {
     mkdirSync(real);
     writeFileSync(join(real, "marker"), "x");
     const link = join(tmp, "link");
-    symlinkSync(real, link);
+    symlinkSync(real, link, process.platform === "win32" ? "junction" : "dir");
     // Custom name (≠ either basename) → both take the scoped branch, which
     // canonicalizes via realpath → identical id despite different basenames.
     expect(roomIdFor(real, "reviewer")).toBe(roomIdFor(link, "reviewer"));

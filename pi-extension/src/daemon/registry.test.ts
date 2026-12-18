@@ -66,7 +66,7 @@ describe("normalizeCwd", () => {
     const real = join(tmp, "real");
     mkdirSync(real);
     const link = join(tmp, "link");
-    symlinkSync(real, link);
+    symlinkSync(real, link, process.platform === "win32" ? "junction" : "dir");
     expect(normalizeCwd(link)).toBe(normalizeCwd(real));
   });
 });
@@ -122,7 +122,7 @@ describe("addDaemon", () => {
     addDaemon(tmp);
     // Trying to add via a symlink → same normalized path → duplicate.
     const link = join(tmpdir(), `pi-relabs-link-${Date.now()}`);
-    symlinkSync(tmp, link);
+    symlinkSync(tmp, link, process.platform === "win32" ? "junction" : "dir");
     expect(() => addDaemon(link)).toThrow(/already registered/i);
   });
 

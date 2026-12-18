@@ -797,8 +797,9 @@ describe("ACK protocol (plan/25 Wave 0)", () => {
         re: requestOutbound.id,
         body: { type: "transport_error", reason: "offline" },
       })).toBe("received");
-      await flushUds();
-
+      // shortcut: bounded poll — Windows named pipes deliver each message on
+      // separate event-loop turns, so a single flushUds() misses the second.
+      for (let i = 0; i < 50 && handlerMessages.length < 2; i++) await flushUds();
       expect(handlerMessages).toEqual(expect.arrayContaining([
         expect.objectContaining({ from: sibling.address(), re: ackOutbound.id }),
         expect.objectContaining({ from: "casa:broker", re: requestOutbound.id }),

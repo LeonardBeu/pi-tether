@@ -27,7 +27,7 @@ describe("daemonIdForCwd", () => {
     const real = join(tmp, "real");
     mkdirSync(real);
     const link = join(tmp, "link");
-    symlinkSync(real, link);
+    symlinkSync(real, link, process.platform === "win32" ? "junction" : "dir");
     expect(daemonIdForCwd(real)).toBe(daemonIdForCwd(link));
   });
 
