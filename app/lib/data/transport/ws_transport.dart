@@ -56,10 +56,15 @@ class WsTransport implements PeerTransport, IControlLink {
     // app↔Pi liveness; this one covers app↔relay TCP liveness.
     // Accept http(s) URLs in the user-facing form but always speak
     // ws(s) on the wire — IOWebSocketChannel rejects http schemes.
-    final WebSocketChannel ws = IOWebSocketChannel.connect(
-      Uri.parse(toWsRelayUrl(relayUrl)),
-      pingInterval: const Duration(seconds: 20),
-    );
+    // shortcut: browser WS can't set pingInterval, so web relies on
+    // protocol-level Ping/Pong for liveness; upgrade to a web ping
+    // mechanism only if relay-side idle drops show up.
+    final WebSocketChannel ws = kIsWeb
+        ? WebSocketChannel.connect(Uri.parse(toWsRelayUrl(relayUrl)))
+        : IOWebSocketChannel.connect(
+            Uri.parse(toWsRelayUrl(relayUrl)),
+            pingInterval: const Duration(seconds: 20),
+          );
     final transport = WsTransport._(ws);
 
     final challengeCompleter = Completer<Map<String, dynamic>>();
