@@ -8,13 +8,19 @@ pub mod presence;
 pub mod protocol;
 pub mod rooms;
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::{
     Router,
-    extract::{DefaultBodyLimit, FromRef},
+    body::Body,
+    extract::{ConnectInfo, DefaultBodyLimit, FromRef, OriginalUri, State},
+    http::{HeaderValue, Method, header},
+    response::Response,
     routing::get,
 };
+use axum::extract::ws::WebSocketUpgrade;
+use tower_http::cors::CorsLayer;
 
 pub use handlers::pi_forward::MeshAuthCache;
 pub use mesh::MeshStore;
@@ -40,6 +46,12 @@ pub struct AppState {
     /// In-process counters for emit/suppress accounting (firehose dedup).
     /// A background task drains and logs them every 10 s.
     pub metrics: Arc<FirehoseMetrics>,
+    /// Built web-app dist directory (PITETHER_WEB_DIR). When set, the relay
+    /// serves the app from the same origin as the broker; None = pure broker.
+    pub web_dir: Option<std::path::PathBuf>,
+    /// Extra origins allowed by CORS (PITETHER_CORS_ORIGINS, comma list).
+    /// Empty = same-origin only; the web app served here needs none.
+    pub cors_origins: Vec<String>,
 }
 
 // Allows mesh handlers to keep using `State<Arc<MeshStore>>` instead of
@@ -55,13 +67,119 @@ impl FromRef<AppState> for Arc<MeshStore> {
 /// Mount it with `axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())`
 /// — the WS handler extracts `ConnectInfo<SocketAddr>` for log spans.
 pub fn build_router(state: AppState) -> Router {
-    Router::new()
-        .route("/", get(handlers::peer::ws_handler))
+    let mut router = Router::new()
+        .route("/", get(root_or_ws_handler))
         .route("/health", get(|| async { "OK" }))
         .route(
             "/mesh/:owner_pk_hash",
             get(mesh::handler::get_mesh).post(mesh::handler::post_mesh),
         )
-        .layer(DefaultBodyLimit::max(mesh::handler::MAX_BODY_BYTES))
-        .with_state(state)
+        .layer(DefaultBodyLimit::max(mesh::handler::MAX_BODY_BYTES));
+
+    // SPA fallback: serve real dist files, index.html for extension-less
+    // routes, 404 for missing assets (never HTML for a missing .js).
+    if state.web_dir.is_some() {
+        router = router.fallback_service(
+            Router::new()
+                .route("/*path", get(web_fallback))
+                .with_state(state.clone()),
+        );
+    }
+    if !state.cors_origins.is_empty() {
+        let origins: Vec<HeaderValue> = state
+            .cors_origins
+            .iter()
+            .filter_map(|o| o.parse::<HeaderValue>().ok())
+            .collect();
+        router = router.layer(
+            CorsLayer::new()
+                .allow_origin(origins)
+                .allow_methods([Method::GET, Method::POST])
+                .allow_headers([header::ACCEPT, header::CONTENT_TYPE]),
+        );
+    }
+
+    router.with_state(state)
+}
+
+/// Fallback for unmatched GET paths under a configured web dir.
+async fn web_fallback(OriginalUri(uri): OriginalUri, State(state): State<AppState>) -> Response {
+    let dir = match state.web_dir.as_deref() {
+        Some(d) => d,
+        None => return web_not_configured(),
+    };
+    let rel = uri.path().trim_start_matches('/');
+    let candidate = dir.join(rel);
+    if !rel.is_empty() && candidate.is_file() && candidate.starts_with(dir) {
+        return match std::fs::read(&candidate) {
+            Ok(bytes) => Response::builder()
+                .header(header::CONTENT_TYPE, web_mime(rel))
+                .body(Body::from(bytes))
+                .expect("valid response"),
+            Err(_) => web_not_found(),
+        };
+    }
+    // Not a real file: extension-less paths are SPA routes → index.html.
+    if std::path::Path::new(rel).extension().is_some() {
+        return web_not_found();
+    }
+    match std::fs::read(dir.join("index.html")) {
+        Ok(bytes) => Response::builder()
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .body(Body::from(bytes))
+            .expect("valid response"),
+        Err(_) => web_not_found(),
+    }
+}
+
+fn web_mime(path: &str) -> &'static str {
+    match path.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json",
+        Some("png") => "image/png",
+        Some("svg") => "image/svg+xml",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("ttf") => "font/ttf",
+        Some("ico") => "image/x-icon",
+        _ => "application/octet-stream",
+    }
+}
+
+fn web_not_found() -> Response {
+    Response::builder()
+        .status(axum::http::StatusCode::NOT_FOUND)
+        .body(Body::from("not found"))
+        .expect("valid response")
+}
+
+fn web_not_configured() -> Response {
+    Response::builder()
+        .status(axum::http::StatusCode::NOT_FOUND)
+        .body(Body::from("web app not configured (set PITETHER_WEB_DIR)"))
+        .expect("valid response")
+}
+async fn root_or_ws_handler(
+    ws: Option<WebSocketUpgrade>,
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+) -> Response {
+    if let Some(ws) = ws {
+        return ws.on_upgrade(move |socket| handlers::peer::handle_peer(socket, addr, state));
+    }
+    match state
+        .web_dir
+        .as_deref()
+        .and_then(|dir| std::fs::read(dir.join("index.html")).ok())
+    {
+        Some(bytes) => Response::builder()
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .body(Body::from(bytes))
+            .expect("valid response"),
+        None => Response::builder()
+            .status(axum::http::StatusCode::NOT_FOUND)
+            .body(Body::from("web app not configured (set PITETHER_WEB_DIR)"))
+            .expect("valid response"),
+    }
 }

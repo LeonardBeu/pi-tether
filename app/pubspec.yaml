@@ -36,6 +36,7 @@ dependencies:
   cryptography: ^2.7.0
   mobile_scanner: ^5.0.0
   flutter_secure_storage: ^9.0.0
+  web: ^1.1.0
   web_socket_channel: ^3.0.1
   go_router: ^14.0.0
 

@@ -8,6 +8,7 @@ library;
 
 export 'src/in_memory_store.dart' show InMemoryOwnerIdentityStore;
 export 'src/method_channel_store.dart' show MethodChannelOwnerIdentityStore;
+export 'src/owner_identity_factory.dart' show createOwnerIdentityStore;
 export 'src/owner_identity.dart' show OwnerIdentity;
 export 'src/owner_identity_store.dart'
     show

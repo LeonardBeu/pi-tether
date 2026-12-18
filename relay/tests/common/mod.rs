@@ -39,6 +39,8 @@ pub async fn start_relay() -> u16 {
         mesh,
         mesh_auth,
         metrics,
+        web_dir: None,
+        cors_origins: Vec::new(),
     };
     let app = build_router(state);
     tokio::spawn(async move {
@@ -49,6 +51,58 @@ pub async fn start_relay() -> u16 {
         .await;
     });
     // Give axum a moment to start accepting.
+    tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
+    port
+}
+
+static WEB_DIR_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Router with a throwaway web dist dir (files written as `<name>-bytes`),
+/// for the same-origin web-serving tests in `web_serve_test.rs`.
+pub fn test_router_with_web(files: &[&str], cors_origins: &[&str]) -> axum::Router {
+    let dir = std::env::temp_dir().join(format!(
+        "pitether-web-{}-{}",
+        std::process::id(),
+        WEB_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in files {
+        std::fs::write(dir.join(f), format!("{f}-bytes")).unwrap();
+    }
+    let mesh = Arc::new(MeshStore::open_in_memory().unwrap());
+    let presence = Arc::new(PresenceManager::new());
+    let rooms = Arc::new(RoomManager::new());
+    let metrics = Arc::new(FirehoseMetrics::new());
+    let registry = Arc::new(PeerRegistry::new(
+        presence.clone(),
+        rooms.clone(),
+        metrics.clone(),
+    ));
+    let state = AppState {
+        registry,
+        presence,
+        rooms,
+        mesh,
+        mesh_auth: Arc::new(MeshAuthCache::new()),
+        metrics,
+        web_dir: Some(dir),
+        cors_origins: cors_origins.iter().map(|s| s.to_string()).collect(),
+    };
+    build_router(state)
+}
+
+/// Spawns the router (with web config) on a random port; returns the port.
+pub async fn start_relay_with_web(files: &[&str], cors_origins: &[&str]) -> u16 {
+    let app = test_router_with_web(files, cors_origins);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
     tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
     port
 }

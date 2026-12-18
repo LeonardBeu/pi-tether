@@ -4,7 +4,8 @@
 // how many peers it's paired with. The URL is resolved from:
 //
 //   1. `prefs.relayUrl` (user override, set via Settings or onboarding)
-//   2. `kDefaultRelayUrl` (the public community relay)
+//   2. [defaultRelayUrl]: the page origin on web (self-hosted bundle talks
+//      to the relay serving it), `kDefaultRelayUrl` on native
 //
 // Canonical scheme on storage is `http://` or `https://` — this is
 // the form the user types and what we keep in Preferences. The WebSocket
@@ -20,9 +21,19 @@
 
 import 'package:app/data/preferences/preferences.dart';
 
-/// Public community relay. Hardcoded; not configurable at build time
-/// to keep the onboarding flow deterministic.
+import 'package:flutter/foundation.dart';
+
+import 'package:app/data/preferences/preferences.dart';
+
+/// Public community relay (native default). Hardcoded; not configurable at
+/// build time to keep the onboarding flow deterministic.
 const String kDefaultRelayUrl = 'https://relay-rp1.jacobmoura.work';
+
+/// Effective default when the user hasn't overridden [Preferences.relayUrl].
+/// On web a self-hosted bundle is served by its own relay, so the page
+/// origin IS the relay — same origin, no CORS. (Web debug runs on the dev
+/// server origin; set the override in onboarding/Settings there.)
+String defaultRelayUrl() => kIsWeb ? Uri.base.origin : kDefaultRelayUrl;
 
 /// User-facing message returned when [isValidRelayUrl] rejects a value.
 /// Surfaced verbatim by Settings and Onboarding — keep stable for
@@ -38,11 +49,11 @@ const String kRelayUrlInvalidGeneric =
     'relays).';
 
 /// Returns the effective relay URL the app should connect to.
-/// Falls back to [kDefaultRelayUrl] when no user override is set.
+/// Falls back to [defaultRelayUrl] when no user override is set.
 /// Always returns an `http(s)://` URL — caller is responsible for
 /// applying [toWsRelayUrl] when opening a WebSocket.
 String resolveRelayUrl(Preferences prefs) =>
-    prefs.relayUrl ?? kDefaultRelayUrl;
+    prefs.relayUrl ?? defaultRelayUrl();
 
 /// Translates the canonical HTTP-form relay URL into the WebSocket
 /// form expected by the underlying transport. `https://` → `wss://`,

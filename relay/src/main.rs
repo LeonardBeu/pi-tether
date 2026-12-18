@@ -38,6 +38,16 @@ async fn main() -> anyhow::Result<()> {
         rooms.clone(),
         metrics.clone(),
     ));
+    let web_dir = std::env::var("PITETHER_WEB_DIR").ok().map(std::path::PathBuf::from);
+    let cors_origins = std::env::var("PITETHER_CORS_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if web_dir.is_some() {
+        info!(web_dir = ?web_dir, "serving web app from same origin");
+    }
     let mesh_auth = Arc::new(relay::MeshAuthCache::new());
 
     // Background reporter: drain firehose counters every 10 s and emit a
@@ -59,6 +69,8 @@ async fn main() -> anyhow::Result<()> {
         mesh,
         mesh_auth,
         metrics,
+        web_dir,
+        cors_origins,
     };
     let app = relay::build_router(state);
 

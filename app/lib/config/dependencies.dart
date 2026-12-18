@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart';
+
 import 'package:app/config/utils/injector.dart';
 import 'package:app/data/actions/actions_repository.dart';
 import 'package:app/data/mesh/mesh_client.dart';
@@ -63,7 +65,7 @@ Future<void> setupDependencies() async {
   // Plan 23 — Owner-key sync. The store talks to the native plugin
   // (iCloud Keychain on iOS, Block Store on Android); the bridge sits
   // between it and the rest of the app, owning boot + watch-for-reset.
-  final OwnerIdentityStore ownerStore = MethodChannelOwnerIdentityStore();
+  final OwnerIdentityStore ownerStore = createOwnerIdentityStore();
   _injector.addInstance<OwnerIdentityStore>(ownerStore);
   final ownerBridge = OwnerIdentityBridge(
     ownerStore,
@@ -204,7 +206,7 @@ Future<void> setupDependencies() async {
       _injector.get<DismissedUpdateStore>(),
       _injector.get<UrlOpener>(),
       currentVersion: appVersion,
-      enabled: Platform.isAndroid,
+      enabled: !kIsWeb && Platform.isAndroid,
     ),
   );
 

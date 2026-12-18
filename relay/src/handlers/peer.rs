@@ -31,7 +31,8 @@ pub async fn ws_handler(
 /// Owns one peer's WebSocket connection: hello/challenge/auth → register →
 /// routing loop (forwarding outer envelopes + handling presence/rooms control
 /// frames + sending 25 s keepalive pings) → unregister on disconnect.
-async fn handle_peer(socket: WebSocket, peer_addr: SocketAddr, state: AppState) {
+/// Pub(crate) because the root handler in lib.rs dispatches upgrades here.
+pub async fn handle_peer(socket: WebSocket, peer_addr: SocketAddr, state: AppState) {
     let peer_addr = peer_addr.to_string();
     let (mut sink, mut stream) = socket.split();
 

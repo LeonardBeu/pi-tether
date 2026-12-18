@@ -42,6 +42,8 @@ async fn spawn_relay() -> (String, tempfile::TempDir) {
         mesh,
         mesh_auth,
         metrics,
+        web_dir: None,
+        cors_origins: Vec::new(),
     };
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
