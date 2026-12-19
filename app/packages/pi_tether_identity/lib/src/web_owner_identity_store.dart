@@ -21,7 +21,14 @@ class WebOwnerIdentityStore implements OwnerIdentityStore {
   Future<OwnerIdentity?> load() async {
     final raw = web.window.localStorage[_key];
     if (raw == null || raw.isEmpty) return null;
-    final bytes = base64Url.decode(raw);
+    final Uint8List bytes;
+    try {
+      bytes = base64Url.decode(raw);
+    } on FormatException {
+      // Garbage in localStorage must fall through to fresh-identity generation,
+      // not escape boot() as an unhandled exception.
+      throw PlatformFailure('corrupt_blob', 'stored identity is not valid base64url');
+    }
     if (bytes.length != 64) {
       throw PlatformFailure('corrupt_blob', 'stored identity is not 64 bytes');
     }
@@ -50,4 +57,8 @@ class WebOwnerIdentityStore implements OwnerIdentityStore {
 
   @override
   Future<bool> isSyncAvailable() async => true;
+
+  /// Process-lifetime singleton by design; exists for tests and any future
+  /// scoped lifecycle so the broadcast controller is not leaked.
+  void close() => _watch.close();
 }

@@ -37,8 +37,7 @@ interface PendingFlow {
   toolCallId: string;
   flowId: string;
   questions: AskQuestionWire[];
-  resolve: (parsed: ParsedResponse | null) => void;
-  timer: ReturnType<typeof setTimeout>;
+  settle: (parsed: ParsedResponse | null) => void;
 }
 
 export interface HeadlessAskBridge {
@@ -61,12 +60,18 @@ export function createHeadlessAskBridge(
 
   // toolCallId → flow awaiting the app's answer.
   const pending = new Map<string, PendingFlow>();
-  // toolCallId → answer received, held until the matching tool_result fires.
-  const answered = new Map<string, ParsedResponse>();
+  // toolCallId → answer received + receive time, held until the matching tool_result fires.
+  const answered = new Map<string, { parsed: ParsedResponse; ts: number }>();
 
   pi.on("tool_call", async (event, ctx) => {
     if (disposed) return;
     if (event.toolName !== "ask_user") return;
+    // Aborted/blocked ask_user calls never fire tool_result, so their
+    // `answered` entry would linger; sweep expired ones on every new flow.
+    const now = Date.now();
+    for (const [id, rec] of answered) {
+      if (now - rec.ts > FLOW_TTL_MS) answered.delete(id);
+    }
     if (ctx.mode === "tui") return; // plan/57 event bridge owns the flow there
     if (!hasActivePeer()) return; // nobody to answer — pi-ask fallback applies
     const input = (event.input ?? {}) as Record<string, unknown>;
@@ -74,16 +79,26 @@ export function createHeadlessAskBridge(
     if (!questions) return;
     const flowId = `headless-${event.toolCallId}`;
     const parsed = await new Promise<ParsedResponse | null>((resolve) => {
-      const timer = setTimeout(() => {
+      let onAbort: (() => void) | undefined;
+      const settle = (r: ParsedResponse | null) => {
+        clearTimeout(timer);
         pending.delete(event.toolCallId);
-        resolve(null);
-      }, FLOW_TTL_MS);
+        if (onAbort && ctx.signal) ctx.signal.removeEventListener("abort", onAbort);
+        resolve(r);
+      };
+      const timer = setTimeout(() => settle(null), FLOW_TTL_MS);
+      // Esc/abort during the flow must not leave the agent blocked for the
+      // full TTL: settle as "no answer" and let pi-ask's fallback text stand.
+      onAbort = () => settle(null);
+      if (ctx.signal) {
+        if (ctx.signal.aborted) onAbort();
+        else ctx.signal.addEventListener("abort", onAbort, { once: true });
+      }
       pending.set(event.toolCallId, {
         toolCallId: event.toolCallId,
         flowId,
         questions,
-        resolve,
-        timer,
+        settle,
       });
       broadcast(
         requestForFlow({
@@ -95,7 +110,7 @@ export function createHeadlessAskBridge(
         }),
       );
     });
-    if (parsed) answered.set(event.toolCallId, parsed);
+    if (parsed) answered.set(event.toolCallId, { parsed, ts: now });
     // undefined → pi-ask executes and returns its non-interactive text; the
     // tool_result handler below rewrites it when an answer arrived.
   });
@@ -103,8 +118,9 @@ export function createHeadlessAskBridge(
   pi.on("tool_result", (event) => {
     if (disposed) return;
     if (event.toolName !== "ask_user") return;
-    const parsed = answered.get(event.toolCallId);
+    const rec = answered.get(event.toolCallId);
     answered.delete(event.toolCallId);
+    const parsed = rec?.parsed;
     if (!parsed || parsed.kind === "cancel") return;
     const parts = Object.entries(parsed.answers).map(([qid, a]) => {
       const answer = a.values?.length
@@ -134,42 +150,44 @@ export function createHeadlessAskBridge(
         }
       }
       if (!entry) return false;
-      clearTimeout(entry.timer);
-      pending.delete(entry.toolCallId);
-      if (("cancelled" in msg && msg.cancelled === true) || ask?.kind === "cancel") {
-        entry.resolve({ kind: "cancel" });
-        return true;
-      }
-      if (ask?.kind === "answer") {
-        entry.resolve({
+      if (!("cancelled" in msg) || msg.cancelled !== true) {
+        if (ask?.kind === "cancel") {
+          entry.settle({ kind: "cancel" });
+          return true;
+        }
+        if (ask?.kind === "answer") {
+          entry.settle({
+            kind: "answer",
+            mode: ask.mode,
+            answers: ask.answers,
+          });
+          return true;
+        }
+        // Degraded path: label-only client — map the chosen label back to the
+        // option value for the first question (same rule as the plan/57 bridge).
+        const question = entry.questions[0];
+        const label =
+          "value" in msg && msg.value != null ? String(msg.value) : "";
+        if (!question || !label) return false;
+        const match = question.options.find((o) => o.label === label);
+        entry.settle({
           kind: "answer",
-          mode: ask.mode,
-          answers: ask.answers,
+          mode: "submit",
+          answers: {
+            [question.id]: match
+              ? { values: [match.value] }
+              : { customText: label },
+          },
         });
         return true;
       }
-      // Degraded path: label-only client — map the chosen label back to the
-      // option value for the first question (same rule as the plan/57 bridge).
-      const question = entry.questions[0];
-      const label = "value" in msg ? String(msg.value) : "";
-      if (!question || !label) return false;
-      const match = question.options.find((o) => o.label === label);
-      entry.resolve({
-        kind: "answer",
-        mode: "submit",
-        answers: {
-          [question.id]: match
-            ? { values: [match.value] }
-            : { customText: label },
-        },
-      });
+      entry.settle({ kind: "cancel" });
       return true;
     },
     dispose() {
       disposed = true;
       for (const p of pending.values()) {
-        clearTimeout(p.timer);
-        p.resolve(null);
+        p.settle(null);
       }
       pending.clear();
       answered.clear();

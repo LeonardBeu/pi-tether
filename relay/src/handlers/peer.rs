@@ -2,9 +2,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, State};
-use axum::response::Response;
+use axum::extract::ws::{Message, WebSocket};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
@@ -17,16 +15,6 @@ use crate::auth::challenge::{
 };
 use crate::protocol::outer::{OuterEnvelope, parse_line};
 use crate::rooms::{RoomMeta, RoomMetaPatch};
-
-/// Axum route handler: validates the WebSocket upgrade and hands the upgraded
-/// socket to `handle_peer`, which owns the connection for its lifetime.
-pub async fn ws_handler(
-    ws: WebSocketUpgrade,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    State(state): State<AppState>,
-) -> Response {
-    ws.on_upgrade(move |socket| handle_peer(socket, addr, state))
-}
 
 /// Owns one peer's WebSocket connection: hello/challenge/auth → register →
 /// routing loop (forwarding outer envelopes + handling presence/rooms control

@@ -11,7 +11,7 @@ COPY app/packages ./packages
 RUN flutter pub get
 COPY app/lib ./lib
 COPY app/web ./web
-RUN flutter build web --release --no-wasm-dry-run
+RUN flutter build web --release
 
 # ── Build stage ────────────────────────────────────────────────────────────
 FROM rust:1-slim-bookworm AS builder

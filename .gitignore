@@ -1,9 +1,5 @@
 # cmux / claude
 .fresh/
-.*
-# but DO track CI workflows (the `.*` rule above would otherwise ignore .github/)
-!.github/
-!.gitattributes
 # agent-orchestration artifacts are ephemeral; protocol fixtures live in
 # pi-extension/test/contracts-fixtures (tracked with the tests).
 .orchestration/

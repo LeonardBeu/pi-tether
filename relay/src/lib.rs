@@ -86,11 +86,13 @@ pub fn build_router(state: AppState) -> Router {
         );
     }
     if !state.cors_origins.is_empty() {
-        let origins: Vec<HeaderValue> = state
-            .cors_origins
-            .iter()
-            .filter_map(|o| o.parse::<HeaderValue>().ok())
-            .collect();
+        let mut origins: Vec<HeaderValue> = Vec::new();
+        for o in &state.cors_origins {
+            match o.parse::<HeaderValue>() {
+                Ok(h) => origins.push(h),
+                Err(e) => tracing::warn!(origin = %o, error = %e, "dropping invalid CORS origin"),
+            }
+        }
         router = router.layer(
             CorsLayer::new()
                 .allow_origin(origins)
@@ -110,17 +112,29 @@ async fn web_fallback(OriginalUri(uri): OriginalUri, State(state): State<AppStat
     };
     let rel = uri.path().trim_start_matches('/');
     // Raw `..` segments must never escape the web dir: starts_with() is a
-    // lexical prefix check and "/web/../../etc/passwd" passes it.
-    if rel.split('/').any(|seg| seg == "..") {
+    // lexical prefix check and "/web/../../etc/passwd" passes it. Backslashes
+    // and drive colons are rejected too: on Windows they are path separators
+    // the `/`-split never sees.
+    if rel.split('/').any(|seg| seg == "..") || rel.contains('\\') || rel.contains(':') {
         return web_not_found();
     }
     let candidate = dir.join(rel);
     if !rel.is_empty() && candidate.is_file() && candidate.starts_with(dir) {
-        return match std::fs::read(&candidate) {
-            Ok(bytes) => Response::builder()
-                .header(header::CONTENT_TYPE, web_mime(rel))
-                .body(Body::from(bytes))
-                .expect("valid response"),
+        return match tokio::fs::read(&candidate).await {
+            Ok(bytes) => {
+                let mut builder = Response::builder().header(header::CONTENT_TYPE, web_mime(rel));
+                // Flutter web asset paths are content-hashed → safe to cache forever.
+                if rel.starts_with("assets/") {
+                    builder = builder.header(
+                        header::CACHE_CONTROL,
+                        "public, max-age=31536000, immutable",
+                    );
+                }
+                match builder.body(Body::from(bytes)) {
+                    Ok(r) => r,
+                    Err(_) => web_not_found(),
+                }
+            }
             Err(_) => web_not_found(),
         };
     }
@@ -128,7 +142,7 @@ async fn web_fallback(OriginalUri(uri): OriginalUri, State(state): State<AppStat
     if std::path::Path::new(rel).extension().is_some() {
         return web_not_found();
     }
-    match std::fs::read(dir.join("index.html")) {
+    match tokio::fs::read(dir.join("index.html")).await {
         Ok(bytes) => Response::builder()
             .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
             .body(Body::from(bytes))
@@ -148,6 +162,10 @@ fn web_mime(path: &str) -> &'static str {
         Some("woff") => "font/woff",
         Some("ttf") => "font/ttf",
         Some("ico") => "image/x-icon",
+        Some("html") => "text/html; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("map") => "application/json",
+        Some("otf") => "font/otf",
         _ => "application/octet-stream",
     }
 }
@@ -173,11 +191,11 @@ async fn root_or_ws_handler(
     if let Some(ws) = ws {
         return ws.on_upgrade(move |socket| handlers::peer::handle_peer(socket, addr, state));
     }
-    match state
-        .web_dir
-        .as_deref()
-        .and_then(|dir| std::fs::read(dir.join("index.html")).ok())
-    {
+    let index = match state.web_dir.as_deref() {
+        Some(dir) => tokio::fs::read(dir.join("index.html")).await.ok(),
+        None => None,
+    };
+    match index {
         Some(bytes) => Response::builder()
             .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
             .body(Body::from(bytes))

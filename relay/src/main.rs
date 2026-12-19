@@ -38,7 +38,10 @@ async fn main() -> anyhow::Result<()> {
         rooms.clone(),
         metrics.clone(),
     ));
-    let web_dir = std::env::var("PITETHER_WEB_DIR").ok().map(std::path::PathBuf::from);
+    let web_dir = std::env::var("PITETHER_WEB_DIR")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty());
     let cors_origins = std::env::var("PITETHER_CORS_ORIGINS")
         .unwrap_or_default()
         .split(',')

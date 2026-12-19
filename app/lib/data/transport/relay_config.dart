@@ -23,8 +23,6 @@ import 'package:app/data/preferences/preferences.dart';
 
 import 'package:flutter/foundation.dart';
 
-import 'package:app/data/preferences/preferences.dart';
-
 /// Public community relay (native default). Hardcoded; not configurable at
 /// build time to keep the onboarding flow deterministic.
 const String kDefaultRelayUrl = 'https://relay-rp1.jacobmoura.work';

@@ -12,7 +12,7 @@ async fn get(port: u16, path: &str) -> reqwest::Response {
 
 #[tokio::test]
 async fn root_serves_index_when_web_configured() {
-    let port = start_relay_with_web(&["index.html"], &[]).await;
+    let (port, _web) = start_relay_with_web(&["index.html"], &[]).await;
     let resp = get(port, "/").await;
     assert_eq!(resp.status().as_u16(), 200);
     assert_eq!(resp.text().await.unwrap(), "index.html-bytes");
@@ -20,13 +20,13 @@ async fn root_serves_index_when_web_configured() {
 
 #[tokio::test]
 async fn spa_deep_link_falls_back_to_index() {
-    let port = start_relay_with_web(&["index.html"], &[]).await;
+    let (port, _web) = start_relay_with_web(&["index.html"], &[]).await;
     assert_eq!(get(port, "/chat/abc").await.status().as_u16(), 200);
 }
 
 #[tokio::test]
 async fn existing_asset_served_with_its_bytes() {
-    let port = start_relay_with_web(&["index.html", "flutter_bootstrap.js"], &[]).await;
+    let (port, _web) = start_relay_with_web(&["index.html", "flutter_bootstrap.js"], &[]).await;
     let resp = get(port, "/flutter_bootstrap.js").await;
     assert_eq!(resp.status().as_u16(), 200);
     assert_eq!(resp.text().await.unwrap(), "flutter_bootstrap.js-bytes");
@@ -34,19 +34,19 @@ async fn existing_asset_served_with_its_bytes() {
 
 #[tokio::test]
 async fn missing_asset_is_404_not_index() {
-    let port = start_relay_with_web(&["index.html"], &[]).await;
+    let (port, _web) = start_relay_with_web(&["index.html"], &[]).await;
     assert_eq!(get(port, "/flutter_bootstrap.js").await.status().as_u16(), 404);
 }
 
 #[tokio::test]
 async fn root_without_web_dir_is_404() {
-    let port = start_relay_with_web(&[], &[]).await;
+    let (port, _web) = start_relay_with_web(&[], &[]).await;
     assert_eq!(get(port, "/").await.status().as_u16(), 404);
 }
 
 #[tokio::test]
 async fn cors_echoes_configured_origin() {
-    let port = start_relay_with_web(&["index.html"], &["http://localhost:5000"]).await;
+    let (port, _web) = start_relay_with_web(&["index.html"], &["http://localhost:5000"]).await;
     let resp = get(port, "/health").await;
     // no Origin header → no CORS header (same-origin default stays quiet)
     assert!(resp.headers().get("access-control-allow-origin").is_none());
@@ -64,13 +64,13 @@ async fn cors_echoes_configured_origin() {
 
 #[tokio::test]
 async fn health_survives_web_config() {
-    let port = start_relay_with_web(&["index.html"], &[]).await;
+    let (port, _web) = start_relay_with_web(&["index.html"], &[]).await;
     assert_eq!(get(port, "/health").await.status().as_u16(), 200);
 }
 
 #[tokio::test]
 async fn traversal_above_web_dir_is_404() {
-    let port = start_relay_with_web(&["index.html"], &[]).await;
+    let (port, _web) = start_relay_with_web(&["index.html"], &[]).await;
     // A file OUTSIDE the web dir, one level up; reqwest/URL normalizes ".."
     // away, so speak raw HTTP to reach the unnormalized path.
     let secret = std::env::temp_dir().join(format!("pitether-traversal-{}.txt", std::process::id()));
