@@ -8,8 +8,13 @@ allowBuilds:
 # Keep transitive packages above known vulnerable ranges until upstreams
 # release dependency updates that naturally resolve these versions.
 overrides:
+  cross-spawn: ^7.1.1
   esbuild: ^0.28.1
+  glob: ^14.0.6
   hono: ^4.12.25
+  minimatch: ^11.0.8
   protobufjs: ^7.6.3
+  semver: ^7.8.6
+  undici: ^8.12.2
   vite: ^8.0.16
   ws: ^8.21.0
