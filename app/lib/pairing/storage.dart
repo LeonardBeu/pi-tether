@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:app/protocol/protocol.dart' show PiHarness;
+import 'package:app/data/storage/secure_storage_factory.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -213,7 +214,7 @@ class PairingStorage extends ChangeNotifier {
   void Function()? _onPeersMutated;
 
   PairingStorage([FlutterSecureStorage? store])
-    : _store = store ?? const FlutterSecureStorage();
+    : _store = store ?? createSecureStorage();
 
   /// Plug the mesh-publish callback. The hook fires after the local
   /// write completes and after [notifyListeners], so UI sees the

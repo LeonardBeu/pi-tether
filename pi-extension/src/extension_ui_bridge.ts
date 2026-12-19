@@ -39,6 +39,7 @@ const PI_ASK_SUBMIT_RESULT = "@eko24ive/pi-ask:submit-result";
  *  disposed on session_shutdown — pi-ask does not emit `completed` for those).
  *  Bounds memory; generous vs. a human answer time. */
 const FLOW_TTL_MS = 10 * 60 * 1000;
+export { FLOW_TTL_MS };
 
 /** Minimal view of `pi.events` this bridge needs. */
 type EventBus = ExtensionAPI["events"];
@@ -300,7 +301,7 @@ export function createExtensionUiBridge(
 }
 
 /** Build the single extension_ui_request that represents a whole ask flow. */
-function requestForFlow(flow: ActiveFlow): ServerMessage {
+export function requestForFlow(flow: ActiveFlow): ServerMessage {
   const first = flow.questions[0];
   const title = flow.title ?? first?.prompt ?? "Clarification";
   const options = first ? first.options.map((o) => o.label) : [];
@@ -345,6 +346,20 @@ interface StartedEvent {
   source?: string;
   title?: string;
   questions: AskQuestionWire[];
+}
+
+/** Parse a questions array (pi-ask started event OR ask_user tool input —
+ *  same schema) into wire questions; null when unusable. */
+export function parseQuestionsArray(raw: unknown): AskQuestionWire[] | null {
+  if (!Array.isArray(raw)) return null;
+  const questions: AskQuestionWire[] = [];
+  for (const q of raw) {
+    const parsed = parseQuestion(q);
+    if (!parsed) return null;
+    questions.push(parsed);
+  }
+  if (questions.length === 0) return null;
+  return questions;
 }
 
 function parseStartedEvent(raw: unknown): StartedEvent | null {

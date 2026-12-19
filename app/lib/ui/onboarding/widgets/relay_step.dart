@@ -73,7 +73,7 @@ class RelayStep extends StatelessWidget {
           _RelayCard(
             title: 'Community relay',
             description: 'Hosted by us. Quick to start.',
-            footer: kDefaultRelayUrl,
+            footer: defaultRelayUrl(),
             selected: state.relayChoice == RelayChoice.community,
             onTap: () => onChoice(RelayChoice.community),
           ),

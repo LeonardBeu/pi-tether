@@ -39,6 +39,8 @@ pub async fn start_relay() -> u16 {
         mesh,
         mesh_auth,
         metrics,
+        web_dir: None,
+        cors_origins: Vec::new(),
     };
     let app = build_router(state);
     tokio::spawn(async move {
@@ -51,6 +53,52 @@ pub async fn start_relay() -> u16 {
     // Give axum a moment to start accepting.
     tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
     port
+}
+
+
+/// Router with a throwaway web dist dir (files written as `<name>-bytes`),
+/// for the same-origin web-serving tests in `web_serve_test.rs`.
+pub fn test_router_with_web(files: &[&str], cors_origins: &[&str]) -> (axum::Router, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    for f in files {
+        std::fs::write(dir.path().join(f), format!("{f}-bytes")).unwrap();
+    }
+    let mesh = Arc::new(MeshStore::open_in_memory().unwrap());
+    let presence = Arc::new(PresenceManager::new());
+    let rooms = Arc::new(RoomManager::new());
+    let metrics = Arc::new(FirehoseMetrics::new());
+    let registry = Arc::new(PeerRegistry::new(
+        presence.clone(),
+        rooms.clone(),
+        metrics.clone(),
+    ));
+    let state = AppState {
+        registry,
+        presence,
+        rooms,
+        mesh,
+        mesh_auth: Arc::new(MeshAuthCache::new()),
+        metrics,
+        web_dir: Some(dir.path().to_path_buf()),
+        cors_origins: cors_origins.iter().map(|s| s.to_string()).collect(),
+    };
+    (build_router(state), dir)
+}
+
+/// Spawns the router (with web config) on a random port; returns the port and
+/// a guard that removes the throwaway web dir when the test ends.
+pub async fn start_relay_with_web(files: &[&str], cors_origins: &[&str]) -> (u16, tempfile::TempDir) {
+    let (app, dir) = test_router_with_web(files, cors_origins);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+    (port, dir)
 }
 
 /// Connects using a caller-supplied key and room_id, completes the full auth handshake.

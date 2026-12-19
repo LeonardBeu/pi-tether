@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:ui' show PlatformDispatcher;
 
+import 'package:flutter/foundation.dart';
+
 import 'package:app/domain/contracts/contracts.dart';
 import 'package:speech_to_text/speech_recognition_error.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
@@ -248,8 +250,9 @@ class SoundLevelScale {
   static const SoundLevelScale darwin = SoundLevelScale(min: -50, max: -10);
 
   /// The scale matching the native plugin on the current platform.
-  factory SoundLevelScale.forPlatform() =>
-      (Platform.isIOS || Platform.isMacOS) ? darwin : android;
+  factory SoundLevelScale.forPlatform() => kIsWeb
+      ? android
+      : (Platform.isIOS || Platform.isMacOS) ? darwin : android;
 
   /// Clamp [level] into `[min, max]` and scale to `0..1`. Tolerates `±∞`/`NaN`
   /// (a fully silent buffer yields `log10(0) = -∞`): both clamp to an endpoint.

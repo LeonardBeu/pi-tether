@@ -74,6 +74,10 @@ import {
   createExtensionUiBridge,
   type ExtensionUiBridge,
 } from "./extension_ui_bridge.js";
+import {
+  createHeadlessAskBridge,
+  type HeadlessAskBridge,
+} from "./headless_ask_bridge.js";
 import { roomIdFor } from "./rooms.js";
 import { registerAgentTools } from "./session/tools.js";
 import { formatPeerInventory } from "./session/peer_inventory.js";
@@ -1106,6 +1110,10 @@ let _pi: ExtensionAPI | null = null;
 // extension factory wires it (and null if the SDK exposes no events bus).
 let _extensionUiBridge: ExtensionUiBridge | null = null;
 
+// Headless (non-TUI) counterpart: pi-ask gates its events on TUI mode, so in
+// daemon/RPC mode the ask flow is mirrored from tool_call/tool_result instead.
+let _headlessAskBridge: HeadlessAskBridge | null = null;
+
 let _stopAutoListener: (() => void) | null = null;
 
 // Cached keypair (loaded once, reused across start/pair cycles)
@@ -2082,6 +2090,12 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
   // factory re-run (new pi session) can't leak subscriptions or double-send.
   _extensionUiBridge?.dispose();
   _extensionUiBridge = createExtensionUiBridge(pi, _broadcastToActive);
+  _headlessAskBridge?.dispose();
+  _headlessAskBridge = createHeadlessAskBridge(
+    pi,
+    _broadcastToActive,
+    _anyPeerActive,
+  );
 
   // Plano 19: ensure ~/.pi/remote/{sessions,skills}/ exist and deploy the
   // agent-network skill on first load. resources_discover lets Pi find it.
@@ -2346,6 +2360,13 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
     if (!_extensionUiBridge) {
       _extensionUiBridge = createExtensionUiBridge(pi, _broadcastToActive);
     }
+    if (!_headlessAskBridge) {
+      _headlessAskBridge = createHeadlessAskBridge(
+        pi,
+        _broadcastToActive,
+        _anyPeerActive,
+      );
+    }
     // Rearm a reused-but-disposed instance. The session_shutdown teardown (below)
     // sets _disposed=true assuming the host re-evaluates THIS module fresh for the
     // replacement session, yielding a new instance with _disposed=false. Some hosts
@@ -2448,6 +2469,8 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
     // module instances create their bridge in the factory.
     _extensionUiBridge?.dispose();
     _extensionUiBridge = null;
+    _headlessAskBridge?.dispose();
+    _headlessAskBridge = null;
     // Drop captured ctxs immediately. On module-reuse hosts the same instance
     // survives session replacement; leaving `_lastCtx` pointing at the now-
     // stale command ctx is what crashed pi in _refreshFooter on peer reconnect
@@ -4411,6 +4434,7 @@ export function _routeClientMessageFrom(
     return;
   }
   if (msg.type === "extension_ui_response") {
+    if (_headlessAskBridge?.respond(msg)) return;
     _extensionUiBridge?.respond(msg);
     return;
   }
