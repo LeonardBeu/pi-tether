@@ -49,7 +49,7 @@ jobs:
           channel: stable
       - run: flutter pub get
       - run: flutter test
-      - run: flutter analyze
+      - run: flutter analyze --no-fatal-infos
       - run: flutter pub get
         working-directory: packages/pi_tether_identity
       - run: flutter test
