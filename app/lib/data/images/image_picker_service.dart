@@ -65,12 +65,19 @@ class ImagePickerService implements IImagePickerService {
       _pickAndCompress(ImageSourceKind.gallery);
 
   Future<PickedImage?> _pickAndCompress(ImageSourceKind source) async {
-    final path = await _backend.pick(source);
-    if (path == null) return null; // user cancelled
+    final file = await _backend.pick(source);
+    if (file == null) return null; // user cancelled
+
+    // readAsBytes works on web AND native (file paths do not exist on web).
+    final sourceBytes = await file.readAsBytes();
 
     var side = _maxSide;
     var quality = _quality;
-    var bytes = await _backend.compress(path, maxSide: side, quality: quality);
+    var bytes = await _backend.compress(
+      sourceBytes,
+      maxSide: side,
+      quality: quality,
+    );
 
     // Iterative ceiling: shrink dimension + quality until under the cap (or
     // we run out of passes). Practically never fires.
@@ -79,7 +86,11 @@ class ImagePickerService implements IImagePickerService {
       pass++;
       quality = (quality - 15).clamp(35, 100);
       side = (side * 0.85).round();
-      bytes = await _backend.compress(path, maxSide: side, quality: quality);
+      bytes = await _backend.compress(
+        sourceBytes,
+        maxSide: side,
+        quality: quality,
+      );
     }
 
     return PickedImage(bytes: bytes, mime: 'image/jpeg');
@@ -94,13 +105,13 @@ enum ImageSourceKind { camera, gallery }
 
 /// Thin seam over `image_picker` + `flutter_image_compress`.
 abstract class ImagePickerBackend {
-  /// Pick a file; returns its path, or null if cancelled. Throws
+  /// Pick a file; returns it (or null if cancelled). Throws
   /// [ImagePermissionDeniedException] on a denied camera permission.
-  Future<String?> pick(ImageSourceKind source);
+  Future<XFile?> pick(ImageSourceKind source);
 
-  /// Compress [path] to JPEG bounded by [maxSide]px at [quality].
+  /// Compress [bytes] to JPEG bounded by [maxSide]px at [quality].
   Future<Uint8List> compress(
-    String path, {
+    Uint8List bytes, {
     required int maxSide,
     required int quality,
   });
@@ -113,14 +124,13 @@ class PlatformImagePickerBackend implements ImagePickerBackend {
   final ImagePicker _picker;
 
   @override
-  Future<String?> pick(ImageSourceKind source) async {
+  Future<XFile?> pick(ImageSourceKind source) async {
     try {
-      final file = await _picker.pickImage(
+      return await _picker.pickImage(
         source: source == ImageSourceKind.camera
             ? ImageSource.camera
             : ImageSource.gallery,
       );
-      return file?.path;
     } on PlatformException catch (e) {
       // image_picker surfaces a denied camera/photo permission as a
       // PlatformException with an `*_access_denied` code.
@@ -133,19 +143,19 @@ class PlatformImagePickerBackend implements ImagePickerBackend {
 
   @override
   Future<Uint8List> compress(
-    String path, {
+    Uint8List bytes, {
     required int maxSide,
     required int quality,
   }) async {
-    final out = await FlutterImageCompress.compressWithFile(
-      path,
+    // compressWithList is the bytes-based API — the web implementation only
+    // supports it (compressWithFile throws UnimplementedError on web).
+    final out = await FlutterImageCompress.compressWithList(
+      bytes,
       minWidth: maxSide,
       minHeight: maxSide,
       quality: quality,
       format: CompressFormat.jpeg,
     );
-    // Fallback: if the platform compressor returns null (unsupported source
-    // format), surface an empty result so the caller can no-op gracefully.
-    return out ?? Uint8List(0);
+    return out;
   }
 }

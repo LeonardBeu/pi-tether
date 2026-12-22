@@ -15,6 +15,12 @@ export interface ReceivedRecord {
   inner: Record<string, unknown>;
 }
 
+/** Metadata for an image attached inline on a user_message. */
+export interface ImageRecord {
+  mime: string;
+  dataLen: number;
+}
+
 export interface MockState {
   pubkey: string;
   epkUrlSafe: string;
@@ -24,6 +30,10 @@ export interface MockState {
   /** The app's peer_id (base64 std owner pubkey) once it has connected. */
   appPeer: string | null;
   received: ReceivedRecord[];
+  /** Metadata of every image seen inline on a user_message. */
+  images: ImageRecord[];
+  /** Short echoes of image-bearing user messages (ordering asserts). */
+  messages: { role: string; text: string; images: ImageRecord[] }[];
   /** Override-mode web-push payloads the relay POSTed to /push. */
   pushes: Record<string, unknown>[];
   approvals: { tool_call_id: string; decision: string }[];
