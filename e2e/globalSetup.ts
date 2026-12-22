@@ -75,6 +75,9 @@ export default async function globalSetup(): Promise<() => void> {
       PITETHER_WEB_DIR: webDir,
       PITETHER_RELAY_PORT: String(RELAY_PORT),
       PITETHER_MESH_DB_PATH: dbPath,
+      // Swap encrypted web-push for a plain JSON POST to the mock's /push
+      // recorder (push specs assert on state.pushes).
+      PITETHER_PUSH_ENDPOINT_OVERRIDE: `http://127.0.0.1:${MOCK_PORT}/push`,
     },
   });
 

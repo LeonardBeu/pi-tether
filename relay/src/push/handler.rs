@@ -1,13 +1,18 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use base64::{Engine as _, engine::general_purpose::URL_SAFE as B64URL_PADDED};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD as B64, URL_SAFE as B64URL_PADDED},
+};
 use serde::Deserialize;
 
+use super::sender::PushSender;
 use super::store::PushStore;
+use super::{should_notify, spawn_notify};
 
 fn bad_request(msg: impl std::fmt::Display) -> Response {
     (
@@ -93,6 +98,45 @@ pub async fn unsubscribe(
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PushTestQuery {
+    pub peer_id: String,
+}
+
+/// POST /push-test?peer_id=X — harness-only injection: base64 the plain
+/// inner-JSON body and run the same notify pipeline as the offline drop.
+/// 404 unless PITETHER_PUSH_ENDPOINT_OVERRIDE is set (test-only gate).
+pub async fn push_test(
+    State(push): State<Arc<PushStore>>,
+    State(sender): State<Arc<dyn PushSender>>,
+    Query(q): Query<PushTestQuery>,
+    body: String,
+) -> Response {
+    let override_set = std::env::var("PITETHER_PUSH_ENDPOINT_OVERRIDE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .is_some();
+    if !override_set {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "not found" })),
+        )
+            .into_response();
+    }
+    let ct = B64.encode(body.as_bytes());
+    match should_notify(&q.peer_id, &ct) {
+        Some(payload) => {
+            spawn_notify(push, sender, q.peer_id.clone(), payload);
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+        }
+        None => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "notified": false })),
         )
             .into_response(),
     }

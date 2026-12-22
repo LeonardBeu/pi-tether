@@ -171,6 +171,26 @@ fn test_state() -> AppState {
     }
 }
 
+#[tokio::test]
+async fn push_test_404_when_override_env_unset() {
+    // The gate reads the env at request time; clear it so the ambient shell
+    // env can't flip the assertion (no other test touches this var).
+    // unsafe: single-threaded test process, no other test touches this var.
+    unsafe { std::env::remove_var("PITETHER_PUSH_ENDPOINT_OVERRIDE") };
+    let app = build_router(test_state());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/push-test?peer_id=peer-a")
+                .body(Body::from(r#"{"type":"agent_message","text":"hi"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
 async fn body_json(resp: axum::response::Response) -> serde_json::Value {
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()

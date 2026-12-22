@@ -15,6 +15,9 @@ export default defineConfig({
     baseURL: RELAY_HTTP,
     headless: true,
     viewport: { width: 1280, height: 900 },
+    // Notification permission pre-granted so piTetherPush.enable() can
+    // subscribe without a permission prompt (push specs).
+    permissions: ["notifications"],
     // Flutter web renders to canvas; forcing renderer accessibility makes the
     // engine build the semantics tree (flt-semantics DOM) that Playwright
     // locators can see.

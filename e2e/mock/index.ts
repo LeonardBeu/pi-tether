@@ -44,6 +44,7 @@ interface UiRequestRecord {
 const state = {
   appPeer: null as string | null,
   received: [] as ReceivedRecord[],
+  pushes: [] as Record<string, unknown>[],
   approvals: [] as { tool_call_id: string; decision: string }[],
   uiRequests: [] as UiRequestRecord[],
   uiResponses: [] as Inner[],
@@ -396,7 +397,9 @@ const server = http.createServer((req, res) => {
       sessionName,
       cwd,
       appConnected: state.appPeer !== null,
+      appPeer: state.appPeer,
       received: state.received,
+      pushes: state.pushes,
       approvals: state.approvals,
       uiRequests: state.uiRequests,
       uiResponses: state.uiResponses,
@@ -412,7 +415,12 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === "POST" && url === "/reset") {
     stopStreaming();
+    // Clear the app peer too: a fresh test context mints a NEW owner key,
+    // and a stale appPeer would make waitAppConnected pass before the new
+    // app has even booted.
+    state.appPeer = null;
     state.received = [];
+    state.pushes = [];
     state.approvals = [];
     state.uiRequests = [];
     state.uiResponses = [];
@@ -422,6 +430,15 @@ const server = http.createServer((req, res) => {
     state.armedHistory = false;
     state.lastUserId = null;
     json(res, 200, { ok: true });
+    return;
+  }
+  if (req.method === "POST" && url === "/push") {
+    // Override-mode web-push target: the relay POSTs the plain notification
+    // JSON here; record it so push specs can assert delivery.
+    void readBody(req).then((b) => {
+      state.pushes.push(b);
+      json(res, 200, { ok: true });
+    });
     return;
   }
   if (req.method === "POST" && url === "/strict") {

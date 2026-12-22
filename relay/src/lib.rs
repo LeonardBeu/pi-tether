@@ -18,7 +18,7 @@ use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, FromRef, OriginalUri, State},
     http::{HeaderValue, Method, header},
     response::Response,
-    routing::get,
+    routing::{get, post},
 };
 use axum::extract::ws::WebSocketUpgrade;
 use tower_http::cors::CorsLayer;
@@ -76,6 +76,12 @@ impl FromRef<AppState> for Arc<PushStore> {
     }
 }
 
+impl FromRef<AppState> for Arc<dyn PushSender> {
+    fn from_ref(state: &AppState) -> Self {
+        state.push_sender.clone()
+    }
+}
+
 /// Builds the unified axum router: WebSocket upgrade + HTTP API.
 ///
 /// Mount it with `axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())`
@@ -98,6 +104,7 @@ pub fn build_router(state: AppState) -> Router {
             "/push/subscriptions/:peer_id",
             get(push::handler::list_subscriptions),
         )
+        .route("/push-test", post(push::handler::push_test))
         .layer(DefaultBodyLimit::max(mesh::handler::MAX_BODY_BYTES));
 
     // SPA fallback: serve real dist files, index.html for extension-less

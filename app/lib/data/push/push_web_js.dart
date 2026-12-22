@@ -16,29 +16,38 @@ Future<String> requestPermission() =>
     _requestPermission().toDart.then((s) => s.toDart);
 
 /// Current `Notification.permission` WITHOUT prompting.
-@JS('Notification.permission')
-external JSString _permission();
+/// Property access (not a call) — go through the Notification object.
+@JS('Notification')
+external JSObject get _notificationCtor;
 
-String currentPermission() => _permission().toDart;
+String currentPermission() =>
+    _notificationCtor.getProperty<JSString>('permission'.toJS).toDart;
 
 /// `navigator.serviceWorker.ready` — untyped because the typed
 /// package:web surface for PushManager ergonomics is awkward.
-@JS('navigator.serviceWorker.ready')
-external JSPromise<JSObject> _swReady();
+/// Properties (`serviceWorker`, `ready`) are read via getProperty: an
+/// `@JS('a.b')` external *function* would compile to a CALL of b.
+@JS('navigator')
+external JSObject get _navigatorJs;
 
-Future<JSObject> serviceWorkerReady() => _swReady().toDart;
+JSObject? _serviceWorker() =>
+    _navigatorJs.getProperty<JSObject?>('serviceWorker'.toJS);
+
+Future<JSObject> serviceWorkerReady() {
+  final sw = _serviceWorker();
+  if (sw == null) throw StateError('navigator.serviceWorker unavailable');
+  return sw.getProperty<JSPromise<JSObject>>('ready'.toJS).toDart;
+}
 
 /// Whether `navigator.serviceWorker` exists (push-capable browsers
 /// all expose PushManager on it).
-@JS('navigator.serviceWorker')
-external JSObject? _navigatorSw();
+bool swReadyAvailable() => _serviceWorker() != null;
 
-bool swReadyAvailable() => _navigatorSw() != null;
+// NOTE: leading-dot @JS names (e.g. `@JS('.pushManager.subscribe')`) are
+// miscompiled by dart2js into `receiver[""]...` — use getProperty/callMethod
+// from dart:js_interop_unsafe for all member calls below.
 
 /// `registration.pushManager.subscribe(options)` → subscription|null.
-@JS('.pushManager.subscribe')
-external JSPromise<JSObject?> _pushSubscribe(JSObject registration);
-
 Future<JSObject?> pushSubscribe(
   JSObject registration, {
   required Uint8List applicationServerKey,
@@ -46,32 +55,32 @@ Future<JSObject?> pushSubscribe(
   final options = JSObject();
   options.setProperty('userVisibleOnly'.toJS, true.toJS);
   options.setProperty('applicationServerKey'.toJS, applicationServerKey.toJS);
-  return _pushSubscribe(registration).toDart;
+  final pm = registration.getProperty<JSObject>('pushManager'.toJS)!;
+  return pm
+      .callMethod<JSPromise<JSObject?>>('subscribe'.toJS, options)
+      .toDart;
 }
 
 /// `registration.pushManager.getSubscription()` → existing|null.
-@JS('.pushManager.getSubscription')
-external JSPromise<JSObject?> _pushGetSubscription(JSObject registration);
-
-Future<JSObject?> pushGetSubscription(JSObject registration) =>
-    _pushGetSubscription(registration).toDart;
+Future<JSObject?> pushGetSubscription(JSObject registration) {
+  final pm = registration.getProperty<JSObject>('pushManager'.toJS)!;
+  return pm.callMethod<JSPromise<JSObject?>>('getSubscription'.toJS).toDart;
+}
 
 /// `subscription.endpoint` — push service URL.
-@JS('.endpoint')
-external JSString _endpoint(JSObject subscription);
-
-String endpoint(JSObject subscription) => _endpoint(subscription).toDart;
+String endpoint(JSObject subscription) =>
+    subscription.getProperty<JSString>('endpoint'.toJS).toDart;
 
 /// `subscription.getKey(name)` → ArrayBuffer|null.
-@JS('.getKey')
-external JSArrayBuffer? _getKey(JSObject subscription, JSString name);
+JSArrayBuffer? _getKey(JSObject subscription, String name) =>
+    subscription.callMethod<JSArrayBuffer?>('getKey'.toJS, name.toJS);
 
 /// `subscription.unsubscribe()` → bool promise.
-@JS('.unsubscribe')
-external JSPromise<JSBoolean> _unsubscribe(JSObject subscription);
-
 Future<bool> pushUnsubscribe(JSObject subscription) async =>
-    (await _unsubscribe(subscription).toDart).toDart;
+    subscription
+        .callMethod<JSPromise<JSBoolean>>('unsubscribe'.toJS)
+        .toDart
+        .then((b) => b.toDart);
 
 /// b64url encode raw bytes (url-safe alphabet, unpadded) — used for
 /// subscription keys before PUT /push/subscribe.
@@ -95,7 +104,7 @@ String b64urlBytes(List<int> bytes) {
 
 /// `subscription.getKey('p256dh'|'auth')` → b64url string, or null.
 String? subscriptionKey(JSObject subscription, String name) {
-  final buf = _getKey(subscription, name.toJS);
+  final buf = _getKey(subscription, name);
   if (buf == null) return null;
   return b64urlBytes(Uint8List.view(buf.toDart));
 }
