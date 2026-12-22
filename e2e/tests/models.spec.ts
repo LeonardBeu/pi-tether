@@ -18,7 +18,9 @@ test("model picker lists mock models; picking sends model_set", async ({ page })
         const s = await getMockState();
         return s.modelSets.some((m) => m.model_id === "mock-two");
       },
-      { timeout: 5_000 },
+      // 15s: the round-trip (UI→app→WS→mock) routinely exceeds 5s when the
+      // full suite runs cold with 3 workers (observed flake under contention).
+      { timeout: 15_000 },
     )
     .toBeTruthy();
 });
