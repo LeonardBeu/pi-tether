@@ -113,7 +113,8 @@ function stream(chunks: string[], thinking: string[], replyTo: string, done: boo
       sendInner({ type: "agent_done", in_reply_to: replyTo, usage: { input_tokens: 1, output_tokens: 1 } });
     }
   };
-  const timer = setInterval(emit, delayMs);
+  // Clamp mock-controlled delay (CodeQL: user-controlled timer duration).
+  const timer = setInterval(emit, Math.min(Math.max(Number(delayMs) || 0, 0), 60_000));
   state.streaming = { inReplyTo: replyTo, timer };
   emit();
 }
@@ -184,7 +185,7 @@ const scenarios: Record<string, (args: ScenarioArgs, replyTo: string | null) => 
 function runAutoScenario(text: string, replyTo: string): boolean {
   const m = /^@([a-z_]+)\s*/i.exec(text);
   if (!m || m[1] === undefined) return false;
-  const fn = scenarios[m[1]];
+  const fn = Object.hasOwn(scenarios, m[1]) ? scenarios[m[1]] : undefined;
   if (!fn) return false;
   const rest = text.slice(m[0].length).trim();
   let args: ScenarioArgs = rest;
@@ -433,7 +434,7 @@ const server = http.createServer((req, res) => {
   if (req.method === "POST" && url === "/scenario") {
     void readBody(req).then((b) => {
       const name = typeof b["name"] === "string" ? b["name"] : "";
-      const fn = scenarios[name];
+      const fn = Object.hasOwn(scenarios, name) ? scenarios[name] : undefined;
       if (!fn) {
         json(res, 404, { ok: false, error: `unknown scenario: ${name}` });
         return;
