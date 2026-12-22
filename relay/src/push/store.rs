@@ -4,7 +4,7 @@ use std::sync::{Mutex, MutexGuard};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE as B64URL_PADDED};
 use p256::{EncodedPoint, SecretKey};
 use rand::rngs::OsRng;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use tracing::warn;
 
 const SCHEMA: &str = include_str!("../../migrations/002_push.sql");
@@ -101,7 +101,7 @@ impl PushStore {
             "SELECT 1 FROM push_subscriptions WHERE endpoint = ?1",
             params![endpoint],
             |row| row.get(0),
-        )?;
+        ).optional()?;
         let now = i64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -158,12 +158,12 @@ impl PushStore {
             "SELECT value FROM push_settings WHERE key = ?1",
             params![VAPID_PRIVATE_KEY],
             |row| row.get(0),
-        )?;
+        ).optional()?;
         let stored_ref = stored.as_ref();
         let private = match stored_ref {
             Some(value) => {
                 let bytes = B64URL_PADDED
-                    .decode(value.trim_end_matches('='))
+                    .decode(value)
                     .map_err(|e| PushStoreError::Vapid(e.to_string()))?;
                 bytes
                     .try_into()

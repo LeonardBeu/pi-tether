@@ -252,3 +252,73 @@ impl PushSender for OverrideSender {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64NP;
+    use p256::SecretKey;
+    use rand::rngs::OsRng;
+
+    /// RFC 8291 round-trip: encrypt with `encrypt_rfc8291`, then decrypt the
+    /// aes128gcm record as the user agent would (shared secret from the
+    /// receiver's private key + the same HKDF chain) and recover the payload.
+    #[test]
+    fn encrypt_rfc8291_roundtrip_decrypts() {
+        // Receiver (browser) keypair + auth secret.
+        let ua_secret = SecretKey::random(&mut OsRng);
+        let ua_public = EncodedPoint::from(ua_secret.public_key());
+        let mut auth = [0u8; 16];
+        rand::RngCore::fill_bytes(&mut OsRng, &mut auth);
+        let sub = PushSubscription {
+            endpoint: "https://push.example/rt".into(),
+            peer_id: "peer-rt".into(),
+            p256dh: B64NP.encode(ua_public.as_bytes()),
+            auth: B64NP.encode(auth),
+        };
+        let payload = br#"{"title":"Pi Tether","body":"hi","tag":"peer:peer-rt"}"#;
+        let (body, key_id) = encrypt_rfc8291(&sub, payload).unwrap();
+        assert_eq!(key_id.len(), 65);
+
+        // Parse the RFC 8188 header: salt || rs || idlen || keyid || record.
+        assert_eq!(body[20], 65);
+        let salt = &body[0..16];
+        // The record is ciphertext||tag (16-byte GCM tag appended); AEAD
+        // decrypt takes the whole thing.
+        let record = &body[21 + 65..];
+        assert!(record.len() >= payload.len() + 1 + 16);
+
+        // UA side: ECDH with the server's ephemeral public key from key_id.
+        let as_public = P256Public::from_sec1_bytes(&key_id).unwrap();
+        // Receiver holds a *static* UA secret key, so use the low-level ECDH
+        // (elliptic-curve's EphemeralSecret cannot wrap an existing scalar).
+        let shared = p256::elliptic_curve::ecdh::diffie_hellman(
+            ua_secret.to_nonzero_scalar(),
+            as_public.as_affine(),
+        );
+        let mut key_info = b"WebPush: info\0".to_vec();
+        key_info.extend_from_slice(ua_public.as_bytes());
+        key_info.extend_from_slice(&key_id);
+        let mut ikm = [0u8; 32];
+        hkdf::Hkdf::<Sha256>::new(Some(&auth), shared.raw_secret_bytes())
+            .expand(&key_info, &mut ikm)
+            .unwrap();
+        let prk = hkdf::Hkdf::<Sha256>::new(Some(salt), &ikm);
+        let mut cek = [0u8; 16];
+        prk.expand(b"Content-Encoding: aes128gcm\0", &mut cek).unwrap();
+        let mut nonce = [0u8; 12];
+        prk.expand(b"Content-Encoding: nonce\0", &mut nonce).unwrap();
+
+        let key: aes_gcm::Key<aes_gcm::Aes128Gcm> = cek.try_into().unwrap();
+        let cipher = <aes_gcm::Aes128Gcm as aes_gcm::KeyInit>::new(&key);
+        let nonce_arr: aes_gcm::aead::Nonce<aes_gcm::Aes128Gcm> = nonce.try_into().unwrap();
+        let plaintext = <aes_gcm::Aes128Gcm as aes_gcm::aead::Aead>::decrypt(
+            &cipher,
+            &nonce_arr,
+            record,
+        )
+        .unwrap();
+        assert_eq!(plaintext.last(), Some(&0x02u8)); // padding delimiter
+        assert_eq!(&plaintext[..plaintext.len() - 1], payload);
+    }
+}

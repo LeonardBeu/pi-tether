@@ -51,7 +51,9 @@ fn clean_text(text: &str) -> String {
 /// push payload, or `None` when the frame type must not notify.
 pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
     let decoded = B64.decode(ct).ok()?;
-    let frame: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    // Undecodable base64 → no payload; but valid base64 that isn't JSON (or
+    // has an unknown type) still notifies with the default body.
+    let frame: serde_json::Value = serde_json::from_slice(&decoded).unwrap_or_default();
     let tag = format!("peer:{dest_peer}");
     let body = match frame.get("type").and_then(serde_json::Value::as_str) {
         Some("agent_message") | Some("user_input") => {

@@ -140,9 +140,9 @@ fn vapid_keypair_persist_reload() {
 
     // Public key is a 65-byte uncompressed P-256 point (0x04 prefix), and the
     // b64url-encoded form round-trips.
-    let encoded = b64url(&keys1.public);
+    let encoded = B64URL_PADDED.encode(keys1.public);
     let decoded = B64URL_PADDED
-        .decode(encoded.trim_end_matches('='))
+        .decode(encoded)
         .unwrap();
     assert_eq!(decoded.len(), 65);
     assert_eq!(decoded[0], 0x04);
@@ -195,7 +195,7 @@ async fn push_handlers_roundtrip() {
     let json = body_json(resp).await;
     let pubkey = json["pubkey"].as_str().unwrap();
     let decoded = B64URL_PADDED
-        .decode(pubkey.trim_end_matches('='))
+        .decode(pubkey)
         .unwrap();
     assert_eq!(decoded.len(), 65);
     assert_eq!(decoded[0], 0x04);
