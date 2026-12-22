@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "lib": ["es2022", "dom"]
+  },
+  "include": ["mock/**/*.ts", "tests/**/*.ts", "playwright.config.ts", "globalSetup.ts", "globalTeardown.ts", "ports.ts"]
+}
