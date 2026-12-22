@@ -78,10 +78,27 @@ export async function clickSemantics(page: Page, text: string, minX?: number): P
       },
       { t: text, minXArg: minX ?? null },
     );
-  await expect.poll(findCenter, { timeout: 10_000 }).not.toBeNull();
-  const center = await findCenter();
-  if (center === null) throw new Error(`no semantics node containing "${text}"`);
-  await page.mouse.click(center.x, center.y);
+  // Wait for the node's center to be STABLE across 3 consecutive reads:
+  // during Flutter dialogs/repaints the semantics rect lags the canvas, and
+  // a single read returns mid-animation coordinates → click misses
+  // (models.spec flake: dialog scrim swallowed the click, dialog stayed open).
+  let prev: { x: number; y: number } | null = null;
+  let center: { x: number; y: number } | null = null;
+  await expect
+    .poll(
+      async () => {
+        const c = await findCenter();
+        if (c === null || prev === null || Math.abs(c.x - prev.x) >= 2 || Math.abs(c.y - prev.y) >= 2) {
+          prev = c;
+          return false;
+        }
+        center = c;
+        return true;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+  await page.mouse.click(center!.x, center!.y);
 }
 
 /** All semantics text concatenated (for substring assertions). */

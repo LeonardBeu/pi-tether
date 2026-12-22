@@ -11,12 +11,16 @@ test("model picker lists mock models; picking sends model_set", async ({ page })
   await expect
     .poll(async () => (await semanticsText(page)).includes("Mock Two"), { timeout: 10_000 })
     .toBeTruthy();
-  await clickSemantics(page, "Mock Two");
+  // Effect-driven retry: if a canvas click misses (dialog animating), re-click
+  // the (now settled) row until the round-trip lands — clickSemantics only
+  // waits for stable coords, which a missed click can still follow.
   await expect
     .poll(
       async () => {
         const s = await getMockState();
-        return s.modelSets.some((m) => m.model_id === "mock-two");
+        if (s.modelSets.some((m) => m.model_id === "mock-two")) return true;
+        await clickSemantics(page, "Mock Two");
+        return false;
       },
       // 15s: the round-trip (UI→app→WS→mock) routinely exceeds 5s when the
       // full suite runs cold with 3 workers (observed flake under contention).
