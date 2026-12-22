@@ -91,7 +91,7 @@ pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
     };
     Some(PushPayload {
         title: "Pi Tether".into(),
-        body: body.into(),
+        body,
         tag,
     })
 }
