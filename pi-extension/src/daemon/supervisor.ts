@@ -3,7 +3,6 @@ import { createConnection, createServer, type Server, type Socket } from "node:n
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { addDaemon, listDaemons, migrateRegistryNames, removeDaemon } from "./registry.js";
-import { daemonIdForCwd } from "./id.js";
 import { defaultAgentName, type LocalConfig } from "../session/local_config.js";
 import { ipcAddress, usesNamedPipe } from "../session/ipc.js";
 import { EXIT_DAEMON_FRESH_SESSION, RpcChild, type RpcChildExitEvent, type RpcChildOptions } from "./rpc_child.js";
@@ -628,9 +627,6 @@ export class Supervisor {
     }, delay);
   }
 }
-
-/** Test helper: derive id from cwd without going through the registry. */
-export function _idForCwdForTest(cwd: string): string { return daemonIdForCwd(cwd); }
 
 /** Exported for the bin/supervisord entry + tests to know where the
  *  supervisor will bind. */

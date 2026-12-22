@@ -23,13 +23,6 @@ export type QueuedMessageItem = {
 // literal). pi-ask's richer schema (multi/preview/notes) rides in an optional
 // `ask` envelope; strict clients ignore it. Inert when pi-ask is absent.
 
-export type ExtensionUiMethod =
-  | "select"
-  | "confirm"
-  | "input"
-  | "editor"
-  | "notify";
-
 export type AskQuestionWireType = "single" | "multi" | "preview";
 
 export interface AskOptionWire {

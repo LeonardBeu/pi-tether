@@ -31,16 +31,6 @@ interface PiEnvelopeInFrame {
   envelope: Envelope;
 }
 
-/** Outbound API + inbound listener for Pi↔Pi envelope forwarding via relay. */
-export interface PiForwardClientEvents {
-  /**
-   * Emitted whenever the relay delivers a `pi_envelope_in` frame addressed
-   * to this Pi. `fromPc` is the verified Pi-pubkey of the sender (relay
-   * authoritative — defense against spoofed `envelope.from`).
-   */
-  envelope: [env: Envelope, fromPc: string];
-}
-
 export class PiForwardClient extends EventEmitter {
   private readonly onRelayMessage: (line: string) => void;
   private detached = false;

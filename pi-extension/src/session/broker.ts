@@ -119,10 +119,6 @@ export interface RemoteRouter {
   listRemotePeerInfos(): PeerInfo[];
 }
 
-export interface ConditionalRemoteRouterHost {
-  clearRemoteRouter(expected: RemoteRouter): void;
-}
-
 /** Local outcome of a cross-PC envelope injection. broker_remote uses this
  *  to construct the ACK envelope it sends back via the relay. plan/34: `busy`
  *  is gone — injection always delivers when the peer exists. */

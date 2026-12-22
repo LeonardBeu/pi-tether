@@ -35,13 +35,6 @@ export interface RoomMeta {
   model?: string;
 }
 
-/** Control frame sent to relay (not routed to app peer). */
-export interface RoomMetaUpdateFrame {
-  type: "room_meta_update";
-  room_id: string;
-  meta: { model?: string };
-}
-
 export interface ConnectOptions {
   roomId?: string;
   roomMeta?: RoomMeta;
@@ -57,13 +50,6 @@ export class RoomAlreadyOpenError extends Error {
     );
     this.name = "RoomAlreadyOpenError";
   }
-}
-
-export interface RelayClientEvents {
-  /** A single JSONL line delivered by the relay (outer envelope). */
-  message: [line: string];
-  close: [];
-  error: [err: Error];
 }
 
 /**

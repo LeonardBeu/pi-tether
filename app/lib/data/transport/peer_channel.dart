@@ -16,14 +16,6 @@ import 'package:app/protocol/codec.dart';
 // ControlInbound + IControlLink come from these.
 import 'package:app/protocol/protocol.dart';
 
-class PeerChannelError implements Exception {
-  final String message;
-  const PeerChannelError(this.message);
-
-  @override
-  String toString() => 'PeerChannelError: $message';
-}
-
 class PlainPeerChannel implements IChannel, IControlLink {
   final PeerTransport _transport;
 

@@ -40,11 +40,6 @@ function logPath(): string {
   return join(root, ".pi", "remote", "cron.jsonl");
 }
 
-/** Test/diag-only: the on-disk path. */
-export function cronLogPath(): string {
-  return logPath();
-}
-
 /** Maps a result to whether a prompt was actually delivered. */
 export function firedFor(result: CronResult): boolean {
   return result === "delivered" || result === "woke_and_delivered";

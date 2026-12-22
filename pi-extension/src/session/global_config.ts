@@ -36,15 +36,6 @@ export function sessionAuditPath(name: string): string {
   return join(SESSIONS_DIR, name, "audit.jsonl");
 }
 
-/** Path to the session metadata JSON. */
-export function sessionMetaPath(name: string): string {
-  return join(SESSIONS_DIR, name, "session.json");
-}
-
-export function sessionsDir(): string {
-  return SESSIONS_DIR;
-}
-
 export function skillsDir(): string {
   return SKILLS_DIR;
 }

@@ -34,15 +34,6 @@ Future<String?> showNicknameSheet(
   );
 }
 
-@visibleForTesting
-class NicknameSheetForTest extends StatelessWidget {
-  final String? defaultName;
-  const NicknameSheetForTest({super.key, this.defaultName});
-
-  @override
-  Widget build(BuildContext context) => _NicknameSheet(defaultName: defaultName);
-}
-
 class _NicknameSheet extends StatefulWidget {
   final String? defaultName;
   const _NicknameSheet({required this.defaultName});
