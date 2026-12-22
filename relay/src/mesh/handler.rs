@@ -11,6 +11,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use std::sync::OnceLock;
 use tracing::{debug, warn};
 
+use super::json_depth::{MAX_JSON_DEPTH, json_depth_ok};
 use super::store::{MeshStore, StoreError};
 use super::types::{GetQuery, GetResponse, MeshEnvelopeWire, MeshHeader, PostResponse};
 use super::verify::{VerifyError, decode_wire, owner_pk_hash, verify_envelope};
@@ -72,7 +73,11 @@ pub async fn post_mesh(
     if body.len() > MAX_BODY_BYTES {
         return Err(MeshHttpError::PayloadTooLarge);
     }
+    if !json_depth_ok(&body, MAX_JSON_DEPTH) {
+        return Err(MeshHttpError::BadRequest("json too deeply nested".into()));
+    }
 
+    // codeql[rust/unsafe-deserialization] validated by json_depth_ok above
     let wire: MeshEnvelopeWire = serde_json::from_slice(&body)
         .map_err(|e| MeshHttpError::BadRequest(format!("invalid json: {e}")))?;
     let env = decode_wire(&wire).map_err(|e| MeshHttpError::BadRequest(format!("decode: {e}")))?;

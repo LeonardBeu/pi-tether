@@ -1,4 +1,5 @@
 pub mod handler;
+pub mod json_depth;
 pub mod store;
 pub mod types;
 pub mod verify;

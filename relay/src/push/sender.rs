@@ -113,7 +113,7 @@ fn encrypt_rfc8291(sub: &PushSubscription, payload: &[u8]) -> Result<(Vec<u8>, V
     ]
     .concat();
     let mut ikm = [0u8; 32];
-    hkdf::Hkdf::<Sha256>::new(Some(&auth_secret), &shared)
+    hkdf::Hkdf::<Sha256>::new(Some(&auth_secret), shared)
         .expand(&key_info, &mut ikm)
         .map_err(|e| format!("hkdf auth: {e}"))?;
 
@@ -309,9 +309,9 @@ mod tests {
         let mut nonce = [0u8; 12];
         prk.expand(b"Content-Encoding: nonce\0", &mut nonce).unwrap();
 
-        let key: aes_gcm::Key<aes_gcm::Aes128Gcm> = cek.try_into().unwrap();
+        let key: aes_gcm::Key<aes_gcm::Aes128Gcm> = cek.into();
         let cipher = <aes_gcm::Aes128Gcm as aes_gcm::KeyInit>::new(&key);
-        let nonce_arr: aes_gcm::aead::Nonce<aes_gcm::Aes128Gcm> = nonce.try_into().unwrap();
+        let nonce_arr: aes_gcm::aead::Nonce<aes_gcm::Aes128Gcm> = nonce.into();
         let plaintext = <aes_gcm::Aes128Gcm as aes_gcm::aead::Aead>::decrypt(
             &cipher,
             &nonce_arr,

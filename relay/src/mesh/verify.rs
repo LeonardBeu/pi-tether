@@ -3,6 +3,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 
 use crate::identity::{PublicKeyDecodeError, decode_ed25519_public_key};
 
+use super::json_depth::{MAX_JSON_DEPTH, json_depth_ok};
 use super::types::{MeshEnvelope, MeshEnvelopeWire, MeshHeader};
 
 #[derive(Debug, thiserror::Error)]
@@ -38,6 +39,12 @@ pub(crate) struct VerifiedMeshHeader {
 /// Different serializers may produce different bytes for the same logical
 /// object — agree on one canonical form across Dart, Rust, TypeScript.
 pub(crate) fn verify_envelope(env: &MeshEnvelope) -> Result<VerifiedMeshHeader, VerifyError> {
+    // The blob is attacker-controlled bytes (base64-decoded from the wire);
+    // the wire-level depth check in post_mesh cannot see inside it.
+    if !json_depth_ok(&env.blob, MAX_JSON_DEPTH) {
+        return Err(VerifyError::BadBlobJson("json too deeply nested".into()));
+    }
+    // codeql[rust/unsafe-deserialization] validated by json_depth_ok above
     let header: MeshHeader = serde_json::from_slice(&env.blob)
         .map_err(|error| VerifyError::BadBlobJson(error.to_string()))?;
 
@@ -195,6 +202,28 @@ mod tests {
         let blob = make_blob(1, &other_pk_b64);
         let env = sign_envelope(&sk, blob);
         assert!(matches!(verify_envelope(&env), Err(VerifyError::SigFailed)));
+    }
+
+    #[test]
+    fn rejects_deeply_nested_blob() {
+        let sk = SigningKey::generate(&mut rand::thread_rng());
+        let pk_b64 = B64.encode(sk.verifying_key().to_bytes());
+        // Blob (the signed payload) nests beyond MAX_JSON_DEPTH.
+        let deep = format!(
+            "{}\"}}\"{}",
+            "[".repeat(MAX_JSON_DEPTH + 1),
+            "]".repeat(MAX_JSON_DEPTH + 1)
+        );
+        let blob = format!(
+            "{{\"owner_pk\":\"{pk_b64}\",\"version\":1,\"issued_at\":0,\"members\":{deep}}}"
+        )
+        .into_bytes();
+        let env = sign_envelope(&sk, blob);
+
+        assert!(matches!(
+            verify_envelope(&env),
+            Err(VerifyError::BadBlobJson(_)),
+        ));
     }
 
     #[test]
