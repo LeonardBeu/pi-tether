@@ -1,0 +1,24 @@
+{
+  "name": "pitether-e2e",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Local e2e harness: Rust relay + Flutter web app + fake Pi extension + Playwright.",
+  "scripts": {
+    "build:relay": "scripts/cargo.cmd build --release --manifest-path ../relay/Cargo.toml",
+    "build:app": "cd ../app && flutter build web --no-tree-shake-icons",
+    "build:app:release": "cd ../app && flutter build web --release --no-tree-shake-icons",
+    "mock": "tsx mock/index.ts",
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.0",
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.5.10",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "ws": "^8.18.0"
+  }
+}
