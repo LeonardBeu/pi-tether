@@ -39,6 +39,11 @@ interface UiRequestRecord {
   method: string;
   title: string;
   answered: boolean;
+  /** Full wire frame — re-emitted verbatim on session_sync (BUG B replay). */
+  frame: Inner;
+  /** replyTo of the user message that triggered the flow; the resumed
+   *  post-answer stream targets it (mirrors the tool_result rewrite). */
+  replyTo: string | null;
 }
 
 /** Metadata for an image attached inline on a user_message. */
@@ -163,15 +168,17 @@ const scenarios: Record<string, (args: ScenarioArgs, replyTo: string | null) => 
     sendInner({ type: "tool_request", tool_call_id: toolCallId, tool: "bash", args: { command: "echo hi" } });
     void replyTo;
   },
-  ask_user_select(_args, _replyTo) {
+  ask_user_select(_args, replyTo) {
     const id = `ui-${Date.now()}`;
-    state.uiRequests.push({ id, method: "select", title: "Pick one", answered: false });
-    sendInner({ type: "extension_ui_request", id, method: "select", title: "Pick one", options: ["alpha", "beta"] });
+    const frame: Inner = { type: "extension_ui_request", id, method: "select", title: "Pick one", options: ["alpha", "beta"] };
+    state.uiRequests.push({ id, method: "select", title: "Pick one", answered: false, frame, replyTo });
+    sendInner(frame);
   },
-  ask_user_confirm(_args, _replyTo) {
+  ask_user_confirm(_args, replyTo) {
     const id = `ui-${Date.now()}`;
-    state.uiRequests.push({ id, method: "confirm", title: "Confirm", answered: false });
-    sendInner({ type: "extension_ui_request", id, method: "confirm", title: "Confirm", message: "Are you sure?" });
+    const frame: Inner = { type: "extension_ui_request", id, method: "confirm", title: "Confirm", message: "Are you sure?" };
+    state.uiRequests.push({ id, method: "confirm", title: "Confirm", answered: false, frame, replyTo });
+    sendInner(frame);
   },
   ask_user_notify(_args, _replyTo) {
     sendInner({ type: "extension_ui_request", id: `ui-${Date.now()}`, method: "notify", message: "FYI", notify_type: "info" });
@@ -211,6 +218,19 @@ const scenarios: Record<string, (args: ScenarioArgs, replyTo: string | null) => 
     stream(chunks, gated, replyTo ?? "no-reply", true, delayMs);
   },
 };
+
+/** BUG B mirror: the real extension replays pending ask_user flows on
+ *  session_sync (pi-extension/src/index.ts `_handleSessionSync` →
+ *  `pendingRequests()`), so a question fired while the app was closed
+ *  re-surfaces on reopen. Re-emit every UNANSWERED request after the history
+ *  frame. Idempotent by id: the reconnect's double-sync (see below) re-sends
+ *  the SAME frame and the app replaces the open modal instead of stacking a
+ *  second one. */
+function reemitPendingUiRequests(): void {
+  for (const r of state.uiRequests) {
+    if (!r.answered) sendInner(r.frame);
+  }
+}
 
 /** Parse `@scenario argz…` from a user message. Auto mode is always on. */
 function runAutoScenario(text: string, replyTo: string): boolean {
@@ -289,6 +309,7 @@ function handleInner(peer: string, inner: Inner): void {
             { ts: now - 40_000, type: "agent_message", in_reply_to: "h-user-1", text: "The sea is blue." },
           ],
         });
+        reemitPendingUiRequests();
         return;
       }
       sendInner({
@@ -299,6 +320,7 @@ function handleInner(peer: string, inner: Inner): void {
         truncated: false,
         events: [],
       });
+      reemitPendingUiRequests();
       return;
     }
     case "list_models":
@@ -328,7 +350,15 @@ function handleInner(peer: string, inner: Inner): void {
       state.uiResponses.push(inner);
       const id = typeof inner.id === "string" ? inner.id : "";
       const req = state.uiRequests.find((r) => r.id === id);
-      if (req) req.answered = true;
+      if (req) {
+        req.answered = true;
+        // Agent resumes: mirror the real bridge rewriting the tool result —
+        // once NO unanswered flow remains, stream a short continuation back to
+        // the message that triggered the question.
+        if (req.replyTo !== null && state.uiRequests.every((r) => r.answered)) {
+          stream([`Answer received for ${req.id}.`], [], req.replyTo, true);
+        }
+      }
       return;
     }
     case "cancel": {

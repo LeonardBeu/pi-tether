@@ -11,6 +11,12 @@
 //
 // Inert when pi-ask isn't installed (no ask_user tool call ever fires) and
 // skipped in TUI mode (plan/57's event-driven bridge owns the flow there).
+//
+// The flow registers EVEN WITH ZERO ACTIVE PEERS: broadcasting to nobody is a
+// no-op, and `pendingRequests()` lets `session_sync` replay it to an owner
+// that connects later — the common case is the question asked while the app
+// is closed. TTL + ctx.signal abort settle it as "no answer" exactly as the
+// old peer gate's immediate fallback did, just deferred instead of skipped.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type {
@@ -36,6 +42,7 @@ type ParsedResponse =
 interface PendingFlow {
   toolCallId: string;
   flowId: string;
+  title: string | null;
   questions: AskQuestionWire[];
   settle: (parsed: ParsedResponse | null) => void;
 }
@@ -43,6 +50,12 @@ interface PendingFlow {
 export interface HeadlessAskBridge {
   /** Route an inbound `extension_ui_response` to a pending flow. True = consumed. */
   respond(msg: ExtensionUiResponseWire): boolean;
+  /**
+   * Requests for flows still awaiting an answer, for `session_sync` to replay
+   * to a peer that connected after the flow opened (mirrors
+   * ExtensionUiBridge.pendingRequests — same wire shape, same id routing).
+   */
+  pendingRequests(): ServerMessage[];
   /** Drop all subscriptions + state (best-effort teardown). */
   dispose(): void;
 }
@@ -50,7 +63,6 @@ export interface HeadlessAskBridge {
 export function createHeadlessAskBridge(
   pi: ExtensionAPI,
   broadcast: (msg: ServerMessage) => void,
-  hasActivePeer: () => boolean,
 ): HeadlessAskBridge | null {
   if (typeof pi.on !== "function") return null;
 
@@ -73,11 +85,11 @@ export function createHeadlessAskBridge(
       if (now - rec.ts > FLOW_TTL_MS) answered.delete(id);
     }
     if (ctx.mode === "tui") return; // plan/57 event bridge owns the flow there
-    if (!hasActivePeer()) return; // nobody to answer — pi-ask fallback applies
     const input = (event.input ?? {}) as Record<string, unknown>;
     const questions = parseQuestionsArray(input.questions);
     if (!questions) return;
     const flowId = `headless-${event.toolCallId}`;
+    const title = typeof input.title === "string" ? input.title : null;
     const parsed = await new Promise<ParsedResponse | null>((resolve) => {
       let onAbort: (() => void) | undefined;
       const settle = (r: ParsedResponse | null) => {
@@ -97,6 +109,7 @@ export function createHeadlessAskBridge(
       pending.set(event.toolCallId, {
         toolCallId: event.toolCallId,
         flowId,
+        title,
         questions,
         settle,
       });
@@ -105,7 +118,7 @@ export function createHeadlessAskBridge(
           flowId,
           toolCallId: event.toolCallId,
           source: "tool",
-          title: typeof input.title === "string" ? input.title : null,
+          title,
           questions,
         }),
       );
@@ -139,6 +152,18 @@ export function createHeadlessAskBridge(
   });
 
   return {
+    // Insertion order = flow-open order, so a client replaying more than one
+    // renders them oldest-first (same convention as the TUI bridge).
+    pendingRequests: () =>
+      [...pending.values()].map((p) =>
+        requestForFlow({
+          flowId: p.flowId,
+          toolCallId: p.toolCallId,
+          source: "tool",
+          title: p.title,
+          questions: p.questions,
+        }),
+      ),
     respond(msg: ExtensionUiResponseWire): boolean {
       const ask = msg.ask;
       const flowId = ask?.flow_id ?? msg.id;

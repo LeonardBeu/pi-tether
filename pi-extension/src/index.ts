@@ -2124,11 +2124,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
   _extensionUiBridge?.dispose();
   _extensionUiBridge = createExtensionUiBridge(pi, _broadcastToActive);
   _headlessAskBridge?.dispose();
-  _headlessAskBridge = createHeadlessAskBridge(
-    pi,
-    _broadcastToActive,
-    _anyPeerActive,
-  );
+  _headlessAskBridge = createHeadlessAskBridge(pi, _broadcastToActive);
 
   // Plano 19: ensure ~/.pi/remote/{sessions,skills}/ exist and deploy the
   // agent-network skill on first load. resources_discover lets Pi find it.
@@ -2401,11 +2397,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
       _extensionUiBridge = createExtensionUiBridge(pi, _broadcastToActive);
     }
     if (!_headlessAskBridge) {
-      _headlessAskBridge = createHeadlessAskBridge(
-        pi,
-        _broadcastToActive,
-        _anyPeerActive,
-      );
+      _headlessAskBridge = createHeadlessAskBridge(pi, _broadcastToActive);
     }
     // Rearm a reused-but-disposed instance. The session_shutdown teardown (below)
     // sets _disposed=true assuming the host re-evaluates THIS module fresh for the
@@ -4763,6 +4755,13 @@ function _handleSessionSync(
   // pop a modal on owner B. Flows past FLOW_TTL_MS are already gone from the
   // bridge, so an abandoned flow is never resurrected.
   for (const req of _extensionUiBridge?.pendingRequests() ?? []) {
+    sender.send(req);
+  }
+  // Same hole, headless (daemon/RPC) mode: the headless bridge registers the
+  // flow even with zero peers attached (its broadcast is a no-op then), so a
+  // question fired while the app was closed replays here on reopen. Same
+  // per-sender, after-history ordering and TTL guarantee as above.
+  for (const req of _headlessAskBridge?.pendingRequests() ?? []) {
     sender.send(req);
   }
 }
