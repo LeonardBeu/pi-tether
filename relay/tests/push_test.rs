@@ -70,7 +70,7 @@ fn should_notify_maps_every_ct() {
     let p = should_notify(dest, &ct(r#"{"type":"agent_message","text":"hello\nworld"}"#)).unwrap();
     assert_eq!(p.body, "hello world");
     assert_eq!(p.title, "Pi Tether");
-    assert_eq!(p.tag, "peer:peer-xyz");
+    assert_eq!(p.tag, "peer:peer-xyz:agent_message");
 
     // agent_message truncated at 120 chars.
     let long = "a".repeat(200);
@@ -84,9 +84,14 @@ fn should_notify_maps_every_ct() {
     assert_eq!(p.body.chars().count(), 120);
     assert!(p.body.starts_with("You: "));
 
-    // tool_result → "Tool <name> finished".
+    // tool_result → "Tool <name> finished", tag keyed by tool_call_id.
     let p = should_notify(dest, &ct(r#"{"type":"tool_result","tool_call_id":"tc_1","result":"ok"}"#)).unwrap();
-    assert_eq!(p.body, "Tool tc_1 finished");
+    assert_eq!(p.body, "Tool tool finished");
+    assert_eq!(p.tag, "peer:peer-xyz:tc_1");
+    // error variant → "Tool <name> failed" + detail snippet.
+    let p = should_notify(dest, &ct(r#"{"type":"tool_result","toolCallId":"tc_2","name":"bash","is_error":true,"error":"boom"}"#)).unwrap();
+    assert_eq!(p.body, "Tool bash failed: boom");
+    assert_eq!(p.tag, "peer:peer-xyz:tc_2");
 
     // extension_ui_request select/confirm → title, default fallback.
     let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"select","title":"Pick one"}"#)).unwrap();
@@ -97,8 +102,11 @@ fn should_notify_maps_every_ct() {
     let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"input"}"#)).unwrap();
     assert_eq!(p.body, "New activity from your Pi");
 
-    // skip cases.
-    for t in ["thinking_chunk", "agent_chunk", "agent_done", "tool_request"] {
+    // agent_done → "Turn complete"; other skip cases stay silent.
+    let p = should_notify(dest, &ct(r#"{"type":"agent_done"}"#)).unwrap();
+    assert_eq!(p.body, "Turn complete");
+    assert_eq!(p.tag, "peer:peer-xyz:agent_done");
+    for t in ["thinking_chunk", "agent_chunk", "tool_request"] {
         assert!(
             should_notify(dest, &ct(&format!(r#"{{"type":"{t}"}}"#))).is_none(),
             "{t} should not notify"

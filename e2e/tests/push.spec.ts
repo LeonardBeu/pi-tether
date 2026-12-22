@@ -41,6 +41,7 @@ async function subsCount(peer: string): Promise<number> {
 async function injectPush(peer: string, text: string): Promise<void> {
   const res = await fetch(`${RELAY_HTTP}/push-test?peer_id=${encodeURIComponent(peer)}`, {
     method: "POST",
+    headers: { "content-type": "application/json" },
     body: JSON.stringify({ type: "agent_message", text }),
   });
   expect(res.ok).toBeTruthy();
@@ -108,7 +109,7 @@ test("push: enable() subscribes; offline drop notifies via override sender", asy
     (p) => typeof p["body"] === "string" && (p["body"] as string).includes("push hello e2e"),
   ) as Record<string, unknown>;
   expect(entry["title"]).toBe("Pi Tether");
-  expect(entry["tag"]).toBe(`peer:${peer}`);
+  expect(entry["tag"]).toBe(`peer:${peer}:agent_message`);
 });
 
 // Real push delivery into the SW cannot be exercised headless on this box

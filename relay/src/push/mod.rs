@@ -20,7 +20,9 @@ use sender::PushSender;
 use store::PushStore;
 
 /// The notification payload shape the web client expects:
-/// `{"title":"Pi Tether","body":"<line>","tag":"peer:<dest>"}`.
+/// `{"title":"Pi Tether","body":"<line>","tag":"peer:<dest>:<kind>"}`.
+/// The tag makes repeats of the SAME kind replace each other while distinct
+/// kinds (or distinct messages within a kind) stack instead of clobbering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushPayload {
     pub title: String,
@@ -29,11 +31,11 @@ pub struct PushPayload {
 }
 
 impl PushPayload {
-    pub fn to_json(&self, dest_peer: &str) -> serde_json::Value {
+    pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "title": self.title,
             "body": self.body,
-            "tag": format!("peer:{dest_peer}"),
+            "tag": self.tag,
         })
     }
 }
@@ -47,6 +49,17 @@ fn clean_text(text: &str) -> String {
     collapsed.chars().take(MAX_BODY_CHARS).collect()
 }
 
+/// First non-empty question text from `questions[0]` (`question` or `prompt`).
+fn first_question_text(frame: &serde_json::Value) -> Option<String> {
+    let q = frame.get("questions")?.get(0)?;
+    ["question", "prompt"]
+        .iter()
+        .filter_map(|k| q.get(*k).and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// Pure decision: map a routed frame's inner JSON `ct` (base64 of JSON) to a
 /// push payload, or `None` when the frame type must not notify.
 pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
@@ -54,14 +67,28 @@ pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
     // Undecodable base64 → no payload; but valid base64 that isn't JSON (or
     // has an unknown type) still notifies with the default body.
     let frame: serde_json::Value = serde_json::from_slice(&decoded).unwrap_or_default();
-    let tag = format!("peer:{dest_peer}");
-    let body = match frame.get("type").and_then(serde_json::Value::as_str) {
-        Some("agent_message") | Some("user_input") => {
+    let ct_name = frame.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
+    // Tag suffix: `ct` by default, but `agent_message`/`tool_result` use the
+    // frame's own id when present so distinct messages/tool failures stack.
+    let id = |key: &str| {
+        frame
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let suffix = match ct_name {
+        "agent_message" => id("id").unwrap_or(ct_name),
+        "tool_result" => id("toolCallId").or_else(|| id("tool_call_id")).unwrap_or(ct_name),
+        _ => ct_name,
+    };
+    let tag = format!("peer:{dest_peer}:{suffix}");
+    let body = match ct_name {
+        "agent_message" | "user_input" => {
             let text = frame.get("text").and_then(serde_json::Value::as_str).unwrap_or("");
             let cleaned = clean_text(text);
             if cleaned.is_empty() {
                 DEFAULT_BODY.to_string()
-            } else if frame["type"] == "user_input" {
+            } else if ct_name == "user_input" {
                 // Truncate the "You: " line as a whole.
                 let full = format!("You: {cleaned}");
                 full.chars().take(MAX_BODY_CHARS).collect()
@@ -69,29 +96,43 @@ pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
                 cleaned
             }
         }
-        Some("tool_result") => {
-            let name = frame
-                .get("tool_call_id")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("tool");
-            format!("Tool {name} finished")
+        "tool_result" => {
+            let name = id("name").unwrap_or("tool");
+            if frame.get("is_error").and_then(serde_json::Value::as_bool) == Some(true) {
+                let detail = ["error", "message"]
+                    .iter()
+                    .filter_map(|k| frame.get(*k).and_then(serde_json::Value::as_str))
+                    .map(str::trim)
+                    .find(|s| !s.is_empty())
+                    .map(|s| s.chars().take(80).collect::<String>());
+                match detail {
+                    Some(d) => format!("Tool {name} failed: {d}"),
+                    None => format!("Tool {name} failed"),
+                }
+            } else {
+                format!("Tool {name} finished")
+            }
         }
-        Some("extension_ui_request") => match frame.get("method").and_then(serde_json::Value::as_str) {
-            Some("select") | Some("confirm") => frame
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .filter(|t| !t.is_empty())
-                .unwrap_or("Pi is asking you something").to_string(),
+        "extension_ui_request" => match frame.get("method").and_then(serde_json::Value::as_str) {
+            Some("select") | Some("confirm") => {
+                let fallback = first_question_text(&frame);
+                frame
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|t| !t.is_empty())
+                    .or(fallback.as_deref())
+                    .unwrap_or("Pi is asking you something")
+                    .to_string()
+            }
             _ => DEFAULT_BODY.to_string(),
         },
-        Some("thinking_chunk") | Some("agent_chunk") | Some("agent_done") | Some("tool_request") => {
-            return None;
-        }
+        "agent_done" => "Turn complete".to_string(),
+        "thinking_chunk" | "agent_chunk" | "tool_request" => return None,
         _ => DEFAULT_BODY.to_string(),
     };
     Some(PushPayload {
         title: "Pi Tether".into(),
-        body: body.into(),
+        body,
         tag,
     })
 }
@@ -116,7 +157,7 @@ pub fn spawn_notify(
         if subs.is_empty() {
             return;
         }
-        let json = payload.to_json(&dest_peer);
+        let json = payload.to_json();
         for sub in &subs {
             let sender = sender.clone();
             let sub = sub.clone();
@@ -128,4 +169,127 @@ pub fn spawn_notify(
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Base64-encode a frame JSON and run the pipeline; assert title/body/tag.
+    fn notify(frame: serde_json::Value) -> PushPayload {
+        let ct = B64.encode(serde_json::to_vec(&frame).unwrap());
+        should_notify("p1", &ct).expect("known type must notify")
+    }
+
+    #[test]
+    fn agent_done_notifies_turn_complete() {
+        let p = notify(serde_json::json!({"type": "agent_done"}));
+        assert_eq!(p.title, "Pi Tether");
+        assert_eq!(p.body, "Turn complete");
+        assert_eq!(p.tag, "peer:p1:agent_done");
+    }
+
+    #[test]
+    fn tool_result_error_body_and_tag() {
+        let p = notify(serde_json::json!({
+            "type": "tool_result",
+            "tool_call_id": "tc_9",
+            "is_error": true,
+            "name": "bash",
+            "error": "exit 1: boom",
+        }));
+        assert!(p.body.contains("Tool bash failed"));
+        assert!(p.body.contains("exit 1: boom"));
+        assert_eq!(p.tag, "peer:p1:tc_9");
+    }
+
+    #[test]
+    fn tool_result_error_detail_truncated_to_80() {
+        let long = "x".repeat(200);
+        let p = notify(serde_json::json!({
+            "type": "tool_result",
+            "toolCallId": "tc_1",
+            "is_error": true,
+            "message": long,
+        }));
+        assert!(p.body.contains("Tool tool failed"), "got {}", p.body);
+        assert!(p.body.contains(&"x".repeat(80)));
+        assert!(!p.body.contains(&"x".repeat(81)), "detail not truncated");
+    }
+
+    #[test]
+    fn tool_result_ok_keeps_finished() {
+        let p = notify(serde_json::json!({
+            "type": "tool_result",
+            "tool_call_id": "tc_2",
+            "name": "read",
+            "result": "file contents",
+        }));
+        assert_eq!(p.body, "Tool read finished");
+        assert_eq!(p.tag, "peer:p1:tc_2");
+    }
+
+    #[test]
+    fn tool_result_no_name_falls_back_to_tool() {
+        let p = notify(serde_json::json!({"type": "tool_result", "is_error": true}));
+        assert_eq!(p.body, "Tool tool failed");
+        assert_eq!(p.tag, "peer:p1:tool_result");
+    }
+
+    #[test]
+    fn select_confirm_use_title_then_question_fallback() {
+        let titled = notify(serde_json::json!({
+            "type": "extension_ui_request",
+            "method": "select",
+            "title": "Pick a model",
+            "questions": [{"question": "which?"}],
+        }));
+        assert_eq!(titled.body, "Pick a model");
+        assert_eq!(titled.tag, "peer:p1:extension_ui_request");
+
+        let fallback = notify(serde_json::json!({
+            "type": "extension_ui_request",
+            "method": "confirm",
+            "questions": [{"question": "Delete everything?"}],
+        }));
+        assert_eq!(fallback.body, "Delete everything?");
+
+        let none = notify(serde_json::json!({
+            "type": "extension_ui_request",
+            "method": "select",
+        }));
+        assert_eq!(none.body, "Pi is asking you something");
+    }
+
+    #[test]
+    fn agent_message_text_and_tag_id() {
+        let plain = notify(serde_json::json!({"type": "agent_message", "text": "hello"}));
+        assert_eq!(plain.body, "hello");
+        assert_eq!(plain.tag, "peer:p1:agent_message");
+
+        let with_id = notify(serde_json::json!({
+            "type": "agent_message",
+            "id": "msg_7",
+            "text": "hi",
+        }));
+        assert_eq!(with_id.tag, "peer:p1:msg_7");
+
+        let empty = notify(serde_json::json!({"type": "agent_message", "text": ""}));
+        assert_eq!(empty.body, DEFAULT_BODY);
+    }
+
+    #[test]
+    fn silent_types_return_none() {
+        for t in ["thinking_chunk", "agent_chunk", "tool_request"] {
+            let ct = B64.encode(serde_json::to_vec(&serde_json::json!({"type": t})).unwrap());
+            assert!(should_notify("p1", &ct).is_none(), "{t} must not notify");
+        }
+    }
+
+    #[test]
+    fn unknown_type_uses_default_body_and_ct_tag() {
+        let p = notify(serde_json::json!({"type": "brand_new_thing"}));
+        assert_eq!(p.body, DEFAULT_BODY);
+        assert_eq!(p.tag, "peer:p1:brand_new_thing");
+    }
 }
