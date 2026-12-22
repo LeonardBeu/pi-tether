@@ -3539,6 +3539,81 @@ describe("session sync", () => {
     });
   });
 
+  // BUG B regression: ask_user fired while the app is CLOSED (zero active
+  // peers at the time) must survive to a later session_sync — the headless
+  // bridge registers the flow regardless of peers, and this replay is what
+  // makes the modal reappear on reopen.
+  test("session_sync replays a pending headless ask_user flow to the syncing owner", async () => {
+    await _pairForTest(OWNER_STANDARD_FIXTURE);
+    _setMessageBufferForTest([]);
+    _setSessionStartedAtForTest(Date.now());
+
+    const harness = captureEventHarness();
+    const call = (harness.handler("tool_call") as (e: unknown, ctx: unknown) => unknown)(
+      {
+        type: "tool_call",
+        toolName: "ask_user",
+        toolCallId: "tc_headless_sync",
+        input: {
+          title: "Pick one",
+          questions: [
+            {
+              id: "color",
+              label: "Color",
+              prompt: "Which color?",
+              type: "single",
+              options: [
+                { value: "red", label: "Red" },
+                { value: "blue", label: "Blue" },
+              ],
+            },
+          ],
+        },
+      },
+      { mode: "rpc" },
+    ) as Promise<unknown>;
+    await Promise.resolve();
+
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    routeClientMessage(
+      { type: "session_sync", id: "sync-headless-1", limit: 50 },
+      { abort: () => undefined },
+    );
+    const sent = relayRef.current!.send.mock.calls
+      .slice(sendsBefore)
+      .map((c) => decodeSentCt(c[0] as string));
+    const uiReqs = sent.filter((d) => d.inner.type === "extension_ui_request");
+    expect(uiReqs).toHaveLength(1);
+    expect(uiReqs[0]!.inner).toMatchObject({
+      type: "extension_ui_request",
+      id: "headless-tc_headless_sync",
+      method: "select",
+      title: "Pick one",
+    });
+
+    // Answering the REPLAYED request over the wire settles the original call.
+    routeClientMessage(
+      {
+        type: "extension_ui_response",
+        id: "headless-tc_headless_sync",
+        ask: {
+          flow_id: "headless-tc_headless_sync",
+          kind: "answer",
+          mode: "submit",
+          answers: { color: { values: ["red"] } },
+        },
+      },
+      { abort: () => undefined },
+    );
+    await call;
+    const result = harness.handler("tool_result")({
+      type: "tool_result",
+      toolName: "ask_user",
+      toolCallId: "tc_headless_sync",
+    }) as { content: { type: string; text: string }[] } | undefined;
+    expect(result?.content[0].text).toContain("color: red");
+  });
+
   test("no limit in request → server uses env default (30)", async () => {
     delete process.env["PI_TETHER_SYNC_LIMIT"];
     await _pairForTest("peer-ss-mirror-1");

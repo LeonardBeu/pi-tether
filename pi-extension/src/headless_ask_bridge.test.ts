@@ -46,13 +46,12 @@ function askEvent(overrides: Record<string, unknown> = {}) {
   return { toolName: "ask_user", toolCallId: "tc_1", input: { questions: QUESTIONS }, ...overrides };
 }
 
-function setup(opts: { peer?: boolean } = {}) {
+function setup() {
   const pi = fakePi();
   const sent: ServerMessage[] = [];
   const bridge = createHeadlessAskBridge(
     pi as unknown as ExtensionAPI,
     (m) => sent.push(m),
-    () => opts.peer !== false,
   );
   return { pi, sent, bridge };
 }
@@ -80,13 +79,60 @@ describe("headless ask bridge", () => {
     expect(result?.content[0].text).toContain("color: red");
   });
 
-  it("stays inert in TUI mode and without a paired peer", async () => {
+  it("stays inert in TUI mode", async () => {
     const tui = setup();
     await tui.pi.fireAwait("tool_call", askEvent(), { mode: "tui" });
     expect(tui.sent.length).toBe(0);
-    const noPeer = setup({ peer: false });
-    await noPeer.pi.fireAwait("tool_call", askEvent(), { mode: "rpc" });
-    expect(noPeer.sent.length).toBe(0);
+    expect(tui.bridge?.pendingRequests()).toEqual([]);
+  });
+
+  // BUG B regression: the flow must register even with NO active peer — the
+  // broadcast is a no-op, and session_sync replays it via pendingRequests()
+  // when an owner reconnects. Abandonment still settles as "no answer".
+  it("registers the flow with no active peer and settles(null) on abort", async () => {
+    const { pi, sent, bridge } = setup();
+    const ac = new AbortController();
+    const call = pi.fireAwait("tool_call", askEvent(), {
+      mode: "rpc",
+      signal: ac.signal,
+    });
+    await Promise.resolve();
+    expect(sent.length).toBe(1); // broadcast fired (no peers → no-op upstream)
+    expect(bridge?.pendingRequests()).toHaveLength(1); // stays pending
+    ac.abort();
+    await call; // settled as null — agent unblocked
+    expect(bridge?.pendingRequests()).toHaveLength(0);
+    expect(pi.fire("tool_result", askEvent())).toBeUndefined(); // no rewrite
+  });
+
+  it("pendingRequests carries the requestForFlow shape incl. headless-<toolCallId> flowId", async () => {
+    const { pi, bridge } = setup();
+    const call = pi.fireAwait("tool_call", askEvent(), { mode: "rpc" });
+    await Promise.resolve();
+    const reqs = bridge?.pendingRequests() ?? [];
+    expect(reqs).toHaveLength(1);
+    const req = reqs[0] as {
+      type: string;
+      id: string;
+      method: string;
+      title: string;
+      options: string[];
+      ask: { flow_id: string; tool_call_id: string; source: string; questions: unknown[] };
+    };
+    expect(req.type).toBe("extension_ui_request");
+    expect(req.id).toBe("headless-tc_1");
+    expect(req.method).toBe("select");
+    expect(req.options).toEqual(["Red", "Blue"]);
+    expect(req.ask.flow_id).toBe("headless-tc_1");
+    expect(req.ask.tool_call_id).toBe("tc_1");
+    expect(req.ask.source).toBe("tool");
+    expect(bridge?.respond({
+      id: req.id,
+      ask: { flow_id: req.ask.flow_id, kind: "answer", mode: "submit", answers: { color: { values: ["blue"] } } },
+    } as never)).toBe(true);
+    await call; // answering the REPLAYED request settles the original tool call
+    const result = pi.fire("tool_result", askEvent()) as { content: { type: string; text: string }[] } | undefined;
+    expect(result?.content[0].text).toContain("color: blue");
   });
 
   it("cancel resolves without rewriting the result", async () => {
