@@ -55,7 +55,7 @@ Future<JSObject?> pushSubscribe(
   final options = JSObject();
   options.setProperty('userVisibleOnly'.toJS, true.toJS);
   options.setProperty('applicationServerKey'.toJS, applicationServerKey.toJS);
-  final pm = registration.getProperty<JSObject>('pushManager'.toJS)!;
+  final pm = registration.getProperty<JSObject>('pushManager'.toJS);
   return pm
       .callMethod<JSPromise<JSObject?>>('subscribe'.toJS, options)
       .toDart;
@@ -63,7 +63,7 @@ Future<JSObject?> pushSubscribe(
 
 /// `registration.pushManager.getSubscription()` → existing|null.
 Future<JSObject?> pushGetSubscription(JSObject registration) {
-  final pm = registration.getProperty<JSObject>('pushManager'.toJS)!;
+  final pm = registration.getProperty<JSObject>('pushManager'.toJS);
   return pm.callMethod<JSPromise<JSObject?>>('getSubscription'.toJS).toDart;
 }
 
