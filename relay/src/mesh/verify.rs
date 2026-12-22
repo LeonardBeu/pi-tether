@@ -72,8 +72,23 @@ pub(crate) fn verify_envelope(env: &MeshEnvelope) -> Result<VerifiedMeshHeader, 
     Ok(VerifiedMeshHeader { header, owner_pk })
 }
 
+/// Max base64 length of a wire blob. 512 KiB of b64 text stays under the
+/// 500 KB body cap (handler MAX_BODY_BYTES) while bounding decode allocation.
+pub const MAX_BLOB_B64_BYTES: usize = 512 * 1024;
+
+/// A 64-byte ed25519 signature encodes to exactly 88 base64 chars (with padding).
+pub const MAX_SIG_B64_BYTES: usize = 88;
+
 /// Decodes the wire envelope (base64 strings) into raw bytes.
 pub fn decode_wire(wire: &MeshEnvelopeWire) -> Result<MeshEnvelope, VerifyError> {
+    if wire.blob.len() > MAX_BLOB_B64_BYTES {
+        return Err(VerifyError::BadBase64(format!(
+            "blob exceeds {MAX_BLOB_B64_BYTES} base64 chars"
+        )));
+    }
+    if wire.sig.len() != MAX_SIG_B64_BYTES {
+        return Err(VerifyError::BadSigLength);
+    }
     let blob = B64
         .decode(&wire.blob)
         .map_err(|e| VerifyError::BadBase64(format!("blob: {e}")))?;
@@ -180,6 +195,24 @@ mod tests {
         let blob = make_blob(1, &other_pk_b64);
         let env = sign_envelope(&sk, blob);
         assert!(matches!(verify_envelope(&env), Err(VerifyError::SigFailed)));
+    }
+
+    #[test]
+    fn decode_wire_rejects_oversized_blob() {
+        let wire = MeshEnvelopeWire {
+            blob: "A".repeat(MAX_BLOB_B64_BYTES + 1),
+            sig: B64.encode([0u8; 64]),
+        };
+        assert!(matches!(decode_wire(&wire), Err(VerifyError::BadBase64(_))));
+    }
+
+    #[test]
+    fn decode_wire_rejects_sig_with_wrong_length() {
+        let wire = MeshEnvelopeWire {
+            blob: B64.encode(b"{}"),
+            sig: B64.encode([0u8; 32]),
+        };
+        assert!(matches!(decode_wire(&wire), Err(VerifyError::BadSigLength)));
     }
 
     #[test]
