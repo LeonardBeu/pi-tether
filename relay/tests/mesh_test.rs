@@ -42,6 +42,10 @@ async fn spawn_relay() -> (String, tempfile::TempDir) {
         mesh,
         mesh_auth,
         metrics,
+        push: Arc::new(relay::push::store::PushStore::open_in_memory().unwrap()),
+        push_sender: Arc::new(relay::push::sender::OverrideSender::new(
+            "http://127.0.0.1:9".into(),
+        )),
         web_dir: None,
         cors_origins: Vec::new(),
     };

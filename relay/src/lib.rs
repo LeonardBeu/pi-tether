@@ -6,6 +6,7 @@ pub mod metrics;
 pub mod peers;
 pub mod presence;
 pub mod protocol;
+pub mod push;
 pub mod rooms;
 
 use std::net::SocketAddr;
@@ -24,6 +25,8 @@ use tower_http::cors::CorsLayer;
 
 pub use handlers::pi_forward::MeshAuthCache;
 pub use mesh::MeshStore;
+pub use push::sender::PushSender;
+pub use push::store::{PushStore, VapidKeys};
 pub use metrics::FirehoseMetrics;
 pub use peers::registry::PeerRegistry;
 pub use presence::PresenceManager;
@@ -40,6 +43,11 @@ pub struct AppState {
     pub presence: Arc<PresenceManager>,
     pub rooms: Arc<RoomManager>,
     pub mesh: Arc<MeshStore>,
+    /// Web-push subscriptions (browser endpoints per peer) + VAPID keys.
+    pub push: Arc<PushStore>,
+    /// Web-push transport: real encrypted send, or plain-JSON override for
+    /// local tests (PITETHER_PUSH_ENDPOINT_OVERRIDE).
+    pub push_sender: Arc<dyn PushSender>,
     /// Plan 25 — caches `Pi-pubkey → mesh siblings` to avoid hitting SQLite
     /// for every `pi_envelope` forward (60 s TTL).
     pub mesh_auth: Arc<MeshAuthCache>,
@@ -62,6 +70,12 @@ impl FromRef<AppState> for Arc<MeshStore> {
     }
 }
 
+impl FromRef<AppState> for Arc<PushStore> {
+    fn from_ref(state: &AppState) -> Self {
+        state.push.clone()
+    }
+}
+
 /// Builds the unified axum router: WebSocket upgrade + HTTP API.
 ///
 /// Mount it with `axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())`
@@ -73,6 +87,16 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/mesh/:owner_pk_hash",
             get(mesh::handler::get_mesh).post(mesh::handler::post_mesh),
+        )
+        .route("/push/vapid", get(push::handler::get_vapid))
+        .route("/push/subscribe", axum::routing::put(push::handler::subscribe))
+        .route(
+            "/push/unsubscribe",
+            axum::routing::delete(push::handler::unsubscribe),
+        )
+        .route(
+            "/push/subscriptions/:peer_id",
+            get(push::handler::list_subscriptions),
         )
         .layer(DefaultBodyLimit::max(mesh::handler::MAX_BODY_BYTES));
 
@@ -96,7 +120,7 @@ pub fn build_router(state: AppState) -> Router {
         router = router.layer(
             CorsLayer::new()
                 .allow_origin(origins)
-                .allow_methods([Method::GET, Method::POST])
+                .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
                 .allow_headers([header::ACCEPT, header::CONTENT_TYPE]),
         );
     }

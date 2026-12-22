@@ -1,0 +1,275 @@
+//! Unit tests for web push: store roundtrip, should_notify mapping, VAPID
+//! keypair persistence, and the axum handlers. No network.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE as B64URL_PADDED};
+use relay::push::should_notify;
+use relay::push::store::PushStore;
+use relay::{
+    AppState, MeshAuthCache, MeshStore, PeerRegistry, PresenceManager, RoomManager,
+    FirehoseMetrics, build_router,
+};
+use tower::ServiceExt;
+
+fn b64url(s: &str) -> String {
+    B64URL_PADDED.encode(s)
+}
+
+fn ct(json: &str) -> String {
+    B64URL_PADDED.encode(json)
+}
+
+// ── Store roundtrip ──────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn store_upsert_list_remove_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = PushStore::open(dir.path().join("push.db")).unwrap();
+
+    let created = store
+        .upsert_subscription("https://push.example/e1", "peer-a", "p256dh-1", "auth-1")
+        .unwrap();
+    assert!(created);
+
+    // Same endpoint, different peer → update, not create.
+    let created = store
+        .upsert_subscription("https://push.example/e1", "peer-b", "p256dh-2", "auth-2")
+        .unwrap();
+    assert!(!created);
+    let subs = store.list_for_peer("peer-b").unwrap();
+    assert_eq!(subs.len(), 1);
+    assert_eq!(subs[0].endpoint, "https://push.example/e1");
+    assert_eq!(subs[0].p256dh, "p256dh-2");
+    assert!(store.list_for_peer("peer-a").unwrap().is_empty());
+
+    // A second endpoint for the same peer.
+    store
+        .upsert_subscription("https://push.example/e2", "peer-b", "p3", "a3")
+        .unwrap();
+    assert_eq!(store.list_for_peer("peer-b").unwrap().len(), 2);
+
+    assert!(store.remove_subscription("https://push.example/e1").unwrap());
+    assert!(!store.remove_subscription("https://push.example/e1").unwrap());
+    assert_eq!(store.list_for_peer("peer-b").unwrap().len(), 1);
+
+    // Persistence: reopen the same file, data survives.
+    let store2 = PushStore::open(dir.path().join("push.db")).unwrap();
+    assert_eq!(store2.list_for_peer("peer-b").unwrap().len(), 1);
+}
+
+// ── should_notify mapping ────────────────────────────────────────────────
+
+#[test]
+fn should_notify_maps_every_ct() {
+    let dest = "peer-xyz";
+
+    // agent_message → text, newlines stripped.
+    let p = should_notify(dest, &ct(r#"{"type":"agent_message","text":"hello\nworld"}"#)).unwrap();
+    assert_eq!(p.body, "hello world");
+    assert_eq!(p.title, "Pi Tether");
+    assert_eq!(p.tag, "peer:peer-xyz");
+
+    // agent_message truncated at 120 chars.
+    let long = "a".repeat(200);
+    let p = should_notify(dest, &ct(&format!(r#"{{"type":"agent_message","text":"{long}"}}"#))).unwrap();
+    assert_eq!(p.body.chars().count(), 120);
+
+    // user_input → "You: <text>" truncated to 120 total.
+    let p = should_notify(dest, &ct(r#"{"type":"user_input","text":"go"}"#)).unwrap();
+    assert_eq!(p.body, "You: go");
+    let p = should_notify(dest, &ct(&format!(r#"{{"type":"user_input","text":"{}"}}"#, "b".repeat(200)))).unwrap();
+    assert_eq!(p.body.chars().count(), 120);
+    assert!(p.body.starts_with("You: "));
+
+    // tool_result → "Tool <name> finished".
+    let p = should_notify(dest, &ct(r#"{"type":"tool_result","tool_call_id":"tc_1","result":"ok"}"#)).unwrap();
+    assert_eq!(p.body, "Tool tc_1 finished");
+
+    // extension_ui_request select/confirm → title, default fallback.
+    let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"select","title":"Pick one"}"#)).unwrap();
+    assert_eq!(p.body, "Pick one");
+    let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"confirm"}"#)).unwrap();
+    assert_eq!(p.body, "Pi is asking you something");
+    // other methods still notify with the default body.
+    let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"input"}"#)).unwrap();
+    assert_eq!(p.body, "New activity from your Pi");
+
+    // skip cases.
+    for t in ["thinking_chunk", "agent_chunk", "agent_done", "tool_request"] {
+        assert!(
+            should_notify(dest, &ct(&format!(r#"{{"type":"{t}"}}"#))).is_none(),
+            "{t} should not notify"
+        );
+    }
+
+    // unknown type → default body.
+    let p = should_notify(dest, &ct(r#"{"type":"future_thing"}"#)).unwrap();
+    assert_eq!(p.body, "New activity from your Pi");
+
+    // non-JSON body → default body (valid base64, invalid JSON).
+    let p = should_notify(dest, &ct("not json at all")).unwrap();
+    assert_eq!(p.body, "New activity from your Pi");
+
+    // invalid base64 ct → no payload (cannot parse).
+    assert!(should_notify(dest, "!!!not-base64!!!").is_none());
+}
+
+// ── VAPID keypair ────────────────────────────────────────────────────────
+
+#[test]
+fn vapid_keypair_persist_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("push.db");
+
+    let store = PushStore::open(&path).unwrap();
+    let keys1 = store.get_or_create_vapid().unwrap();
+    let keys2 = store.get_or_create_vapid().unwrap();
+    assert_eq!(keys1, keys2);
+
+    // Reload from the same file → same keypair.
+    let store2 = PushStore::open(&path).unwrap();
+    let keys3 = store2.get_or_create_vapid().unwrap();
+    assert_eq!(keys1, keys3);
+
+    // A different store gets a different keypair.
+    let store3 = PushStore::open(dir.path().join("push2.db")).unwrap();
+    assert_ne!(keys1, store3.get_or_create_vapid().unwrap());
+
+    // Public key is a 65-byte uncompressed P-256 point (0x04 prefix), and the
+    // b64url-encoded form round-trips.
+    let encoded = B64URL_PADDED.encode(keys1.public);
+    let decoded = B64URL_PADDED
+        .decode(encoded)
+        .unwrap();
+    assert_eq!(decoded.len(), 65);
+    assert_eq!(decoded[0], 0x04);
+}
+
+// ── Handlers ─────────────────────────────────────────────────────────────
+
+fn test_state() -> AppState {
+    AppState {
+        registry: Arc::new(PeerRegistry::new(
+            Arc::new(PresenceManager::new()),
+            Arc::new(RoomManager::new()),
+            Arc::new(FirehoseMetrics::new()),
+        )),
+        presence: Arc::new(PresenceManager::new()),
+        rooms: Arc::new(RoomManager::new()),
+        mesh: Arc::new(MeshStore::open_in_memory().unwrap()),
+        mesh_auth: Arc::new(MeshAuthCache::new()),
+        metrics: Arc::new(FirehoseMetrics::new()),
+        push: Arc::new(PushStore::open_in_memory().unwrap()),
+        push_sender: Arc::new(relay::push::sender::OverrideSender::new(
+            "http://127.0.0.1:9".into(),
+        )),
+        web_dir: None,
+        cors_origins: Vec::new(),
+    }
+}
+
+async fn body_json(resp: axum::response::Response) -> serde_json::Value {
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn push_handlers_roundtrip() {
+    let app = build_router(test_state());
+
+    // GET /push/vapid → 65-byte uncompressed point.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/push/vapid")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    let pubkey = json["pubkey"].as_str().unwrap();
+    let decoded = B64URL_PADDED
+        .decode(pubkey)
+        .unwrap();
+    assert_eq!(decoded.len(), 65);
+    assert_eq!(decoded[0], 0x04);
+
+    // PUT /push/subscribe → created true, then false on re-subscribe.
+    let sub = |endpoint: &str, peer: &str| {
+        serde_json::json!({
+            "peer_id": peer,
+            "endpoint": endpoint,
+            "keys": {"p256dh": b64url("aa"), "auth": b64url("bb")},
+        })
+    };
+    let put = |v: serde_json::Value| {
+        Request::builder()
+            .method("PUT")
+            .uri("/push/subscribe")
+            .header("content-type", "application/json")
+            .body(Body::from(v.to_string()))
+            .unwrap()
+    };
+    let resp = app
+        .clone()
+        .oneshot(put(sub("https://push.example/e1", "peer-a")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["created"], true);
+
+    let resp = app
+        .clone()
+        .oneshot(put(sub("https://push.example/e1", "peer-a")))
+        .await
+        .unwrap();
+    assert_eq!(body_json(resp).await["created"], false);
+
+    // GET /push/subscriptions/:peer_id.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/push/subscriptions/peer-a")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["subscriptions"].as_array().unwrap().len(), 1);
+    assert_eq!(json["subscriptions"][0]["endpoint"], "https://push.example/e1");
+    assert_eq!(json["subscriptions"][0]["peer_id"], "peer-a");
+
+    // DELETE /push/unsubscribe → removed true, then false.
+    let delete = |endpoint: &str| {
+        Request::builder()
+            .method("DELETE")
+            .uri("/push/unsubscribe")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::json!({"endpoint": endpoint}).to_string()))
+            .unwrap()
+    };
+    let resp = app
+        .clone()
+        .oneshot(delete("https://push.example/e1"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(body_json(resp).await["removed"], true);
+
+    let resp = app
+        .oneshot(delete("https://push.example/e1"))
+        .await
+        .unwrap();
+    assert_eq!(body_json(resp).await["removed"], false);
+}

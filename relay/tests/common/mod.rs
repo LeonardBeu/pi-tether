@@ -39,6 +39,10 @@ pub async fn start_relay() -> u16 {
         mesh,
         mesh_auth,
         metrics,
+        push: Arc::new(relay::push::store::PushStore::open_in_memory().unwrap()),
+        push_sender: Arc::new(relay::push::sender::OverrideSender::new(
+            "http://127.0.0.1:9".into(),
+        )),
         web_dir: None,
         cors_origins: Vec::new(),
     };
@@ -79,6 +83,10 @@ pub fn test_router_with_web(files: &[&str], cors_origins: &[&str]) -> (axum::Rou
         mesh,
         mesh_auth: Arc::new(MeshAuthCache::new()),
         metrics,
+        push: Arc::new(relay::push::store::PushStore::open_in_memory().unwrap()),
+        push_sender: Arc::new(relay::push::sender::OverrideSender::new(
+            "http://127.0.0.1:9".into(),
+        )),
         web_dir: Some(dir.path().to_path_buf()),
         cors_origins: cors_origins.iter().map(|s| s.to_string()).collect(),
     };
