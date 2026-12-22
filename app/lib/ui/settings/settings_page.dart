@@ -1,10 +1,13 @@
 import 'package:app/data/preferences/preferences.dart';
+import 'package:app/data/push/push_notifications.dart';
+import 'package:app/data/push/push_state.dart';
 import 'package:app/data/transport/relay_config.dart';
 import 'package:app/pairing/storage.dart';
 import 'package:app/ui/core/themes/themes.dart';
 import 'package:app/ui/settings/states/settings_state.dart';
 import 'package:app/ui/settings/viewmodels/settings_viewmodel.dart';
 import 'package:app/ui/settings/widgets/widgets.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -51,6 +54,10 @@ class SettingsPage extends StatelessWidget {
           const _RelaySection(),
           Divider(color: colors.border, height: 1),
           const _DisplaySection(),
+          if (kIsWeb) ...[
+            Divider(color: colors.border, height: 1),
+            const _NotificationsSection(),
+          ],
           Divider(color: colors.border, height: 1),
           const _SectionHeader('Pairings'),
           switch (state) {
@@ -340,6 +347,68 @@ class _DisplaySection extends StatelessWidget {
           ),
           value: prefs.hideToolCalls,
           onChanged: (v) => prefs.setHideToolCalls(v),
+        ),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+}
+
+/// Web-only: push-notification toggle. Reads/writes the [PushNotifications]
+/// singleton; a failed enable/disable leaves the tile on its old state
+/// (the service logs internally, never throws).
+class _NotificationsSection extends StatefulWidget {
+  const _NotificationsSection();
+
+  @override
+  State<_NotificationsSection> createState() => _NotificationsSectionState();
+}
+
+class _NotificationsSectionState extends State<_NotificationsSection> {
+  bool _busy = false;
+
+  Future<void> _onChanged(bool enabled) async {
+    setState(() => _busy = true);
+    try {
+      if (enabled) {
+        await pushNotifications.enable();
+      } else {
+        await pushNotifications.disable();
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final state = pushNotifications.state;
+    final enabled = state == PushState.subscribed;
+    final blocked = state == PushState.unsupported ||
+        state == PushState.denied;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const _SectionHeader('Notifications'),
+        SwitchListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 18),
+          activeThumbColor: colors.accent,
+          title: Text(
+            'Push notifications',
+            style: context.typo.sansBody.copyWith(color: colors.text),
+          ),
+          subtitle: Text(
+            state == PushState.denied
+                ? 'Blocked in browser settings — allow notifications for this site first.'
+                : 'Show a notification when a peer sends you a message while the app is closed.',
+            style: context.typo.sansBody.copyWith(
+              color: colors.muted,
+              fontSize: 12,
+            ),
+          ),
+          value: enabled,
+          onChanged: (blocked || _busy) ? null : _onChanged,
         ),
         const SizedBox(height: 8),
       ],

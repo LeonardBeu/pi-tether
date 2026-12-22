@@ -2,6 +2,8 @@ import 'package:app/config/dependencies.dart';
 import 'package:app/data/local/boxes.dart';
 import 'package:app/data/mesh/mesh_sync_service.dart';
 import 'package:app/data/preferences/preferences.dart';
+import 'package:app/data/push/push_bootstrap.dart'
+    if (dart.library.js_interop) 'package:app/data/push/push_bootstrap_web.dart';
 import 'package:app/data/sync/sync_service.dart';
 import 'package:app/data/transport/connection_manager.dart';
 import 'package:app/pairing/owner_identity_bridge.dart';
@@ -21,6 +23,10 @@ void main() async {
   // Eagerly construct the SSOT writer so it's consuming the channel from boot
   // (messages can arrive before the chat screen mounts).
   injector.get<SyncService>();
+  // Web push (web-only feature): expose the window.piTetherPush harness
+  // hook. The boot-time re-subscribe happens in app_router once the
+  // Owner identity is booted. No-op on native builds (conditional import).
+  await setupWebPush();
   runApp(const PiTetherApp());
 }
 

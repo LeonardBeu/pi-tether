@@ -1,6 +1,7 @@
 import 'package:app/config/dependencies.dart';
 import 'package:app/data/mesh/mesh_sync_service.dart';
 import 'package:app/data/preferences/preferences.dart';
+import 'package:app/data/push/push_notifications.dart';
 import 'package:app/data/transport/connection_manager.dart';
 import 'package:app/pairing/owner_identity_bridge.dart';
 import 'package:app/pairing/storage.dart';
@@ -89,6 +90,13 @@ class _BootState extends ChangeNotifier {
     // is logged inside the service and we fall back gracefully on the
     // local cache.
     await meshSync.pullOnDemand();
+
+    // Web push re-subscribe (best-effort; the Owner identity is booted
+    // by now so the owner pubkey is available). No-op on native builds —
+    // the conditional import in push_notifications.dart picks the stub
+    // there. Not awaited: it must never block boot.
+    // ignore: unawaited_futures
+    pushNotifications.restoreIfEnabled();
 
     final peers = await storage.listPeers();
     _hasPeer = peers.isNotEmpty;

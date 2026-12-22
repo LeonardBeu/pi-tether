@@ -21,7 +21,11 @@ export interface MockState {
   roomId: string;
   sessionName: string;
   appConnected: boolean;
+  /** The app's peer_id (base64 std owner pubkey) once it has connected. */
+  appPeer: string | null;
   received: ReceivedRecord[];
+  /** Override-mode web-push payloads the relay POSTed to /push. */
+  pushes: Record<string, unknown>[];
   approvals: { tool_call_id: string; decision: string }[];
   uiRequests: Record<string, unknown>[];
   uiResponses: Record<string, unknown>[];

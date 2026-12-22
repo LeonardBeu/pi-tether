@@ -46,12 +46,9 @@
 </head>
 <body>
   <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
-
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
+    The custom flutter_bootstrap.js (this folder) registers our own
+    custom_service_worker.js for web push instead of the stock
+    flutter_service_worker.js. See that file for the SDK verification.
   -->
   <script src="flutter_bootstrap.js" async></script>
 </body>
