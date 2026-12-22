@@ -123,6 +123,8 @@ pub async fn handle_peer(socket: WebSocket, peer_addr: SocketAddr, state: AppSta
     let mesh = state.mesh.clone();
     let mesh_auth = state.mesh_auth.clone();
     let metrics = state.metrics.clone();
+    let push = state.push.clone();
+    let push_sender = state.push_sender.clone();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
     let conn_id = registry.register(peer_id.clone(), room_meta, tx).await;
@@ -357,6 +359,20 @@ pub async fn handle_peer(socket: WebSocket, peer_addr: SocketAddr, state: AppSta
                                         bytes = ct_len,
                                         "dest (peer, room) not found, dropping",
                                     );
+                                    // Offline destination: notify the owner's
+                                    // browser via web push if the peer has
+                                    // stored subscriptions (app peers).
+                                    if let Ok(env) = parse_line(&text)
+                                        && let Some(payload) =
+                                            crate::push::should_notify(&dest_peer, &env.ct)
+                                    {
+                                        crate::push::spawn_notify(
+                                            push.clone(),
+                                            push_sender.clone(),
+                                            dest_peer.clone(),
+                                            payload,
+                                        );
+                                    }
                                 }
                             }
                         }

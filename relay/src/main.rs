@@ -30,6 +30,25 @@ async fn main() -> anyhow::Result<()> {
     );
     info!("mesh storage opened at {db_path}");
 
+    let push = Arc::new(
+        relay::PushStore::open(&db_path)
+            .with_context(|| format!("failed to open push DB at {db_path}"))?,
+    );
+    let vapid = push
+        .get_or_create_vapid()
+        .context("failed to load/generate VAPID keypair")?;
+    let push_sender: Arc<dyn relay::PushSender> =
+        match std::env::var("PITETHER_PUSH_ENDPOINT_OVERRIDE")
+            .ok()
+            .filter(|s| !s.is_empty())
+        {
+            Some(url) => {
+                info!(%url, "push endpoint override set — plain JSON sends");
+                Arc::new(relay::push::sender::OverrideSender::new(url))
+            }
+            None => Arc::new(relay::push::sender::WebPushSender::new(vapid)),
+        };
+
     let presence = Arc::new(relay::PresenceManager::new());
     let rooms = Arc::new(relay::RoomManager::new());
     let metrics = Arc::new(relay::FirehoseMetrics::new());
@@ -70,6 +89,8 @@ async fn main() -> anyhow::Result<()> {
         presence,
         rooms,
         mesh,
+        push,
+        push_sender,
         mesh_auth,
         metrics,
         web_dir,
