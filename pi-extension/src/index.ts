@@ -1803,9 +1803,15 @@ export function _onPeerDisconnect(appPeerId?: string): void {
     return;
   }
 
-  // No owner left. Conservatively clear the turn so the next pair_request
-  // starts cleanly.
-  _currentTurnId = null;
+  // No owner left. Keep the turn id while the agent run is still active —
+  // a mid-turn flap (last owner offline → reconnect) must not suppress the
+  // rest of the turn's live stream (message_update/agent_end gate on
+  // _currentTurnId). Chunks produced during the offline gap are
+  // intentionally NOT replayed live — the history resync on chat-activate
+  // covers them. When no run is active, clear so the next pair_request
+  // starts cleanly (agent_end nulls it at turn end; seeding at prompt time
+  // covers a stale id from a run that ended while detached).
+  if (!_agentRunActive) _currentTurnId = null;
   _refreshFooter();
   _safeNotify("[pi-tether] All app peers disconnected, listening for reconnect", "info");
   // Auto-listener stays up — same listener catches the reconnect on any peer.

@@ -117,8 +117,11 @@ function stream(chunks: string[], thinking: string[], replyTo: string, done: boo
   stopStreaming();
   let i = 0;
   const emit = (): void => {
-    if (thinking.length > 0 && i === 0) {
-      for (const t of thinking) sendInner({ type: "thinking_chunk", in_reply_to: replyTo, delta: t });
+    // One thinking delta per tick (index-aligned with chunks) so slow
+    // scenarios can drip reasoning across the whole stream. A single-entry
+    // thinking array still lands on tick 0 — same as the old behavior.
+    if (i < thinking.length) {
+      sendInner({ type: "thinking_chunk", in_reply_to: replyTo, delta: thinking[i] ?? "" });
     }
     if (i < chunks.length) {
       sendInner({ type: "agent_chunk", in_reply_to: replyTo, delta: chunks[i] ?? "" });
@@ -194,6 +197,18 @@ const scenarios: Record<string, (args: ScenarioArgs, replyTo: string | null) => 
     const delayMs = argNumber(args, "delay_ms", 400);
     const chunks = ["t", "i", "c", "k", " "];
     stream(chunks, [], replyTo ?? "no-reply", true, delayMs);
+  },
+  // BUG A regression: a long thinking stream that outlives a mid-stream app
+  // flap (reload + chat reopen). Thinking words drip at ticks 0/14/18/22 of a
+  // 24-tick stream (~10s at the default 400ms) so deltas keep arriving well
+  // after the app has reconnected.
+  slow_thinking(args, replyTo) {
+    const delayMs = argNumber(args, "delay_ms", 400);
+    const words: Record<number, string> = { 0: "slow ", 14: "late ", 18: "reasoning ", 22: "drip " };
+    const thinking = Array.from({ length: 24 }, (_, i) => words[i] ?? "");
+    const chunks = Array.from({ length: 24 }, () => "x ");
+    const gated = state.thinking === "off" ? [] : thinking;
+    stream(chunks, gated, replyTo ?? "no-reply", true, delayMs);
   },
 };
 
@@ -463,6 +478,7 @@ const server = http.createServer((req, res) => {
     state.modelSets = [];
     state.pendingTool = null;
     state.armedHistory = false;
+    state.thinking = "low";
     state.lastUserId = null;
     json(res, 200, { ok: true });
     return;
