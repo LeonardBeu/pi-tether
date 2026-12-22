@@ -959,6 +959,31 @@ void main() {
   );
 
   test(
+    'regression guard: thinking_chunk with an in_reply_to differing from the '
+    'current streaming message still renders (no turn filter)',
+    () async {
+      final s = await setup();
+      // Text delta on turn A seeds the live streaming cursor.
+      s.ch.push(AgentChunk(inReplyTo: 'turn-A', delta: 'answer'));
+      await _settle();
+      expect(s.sync.streaming, isNotNull);
+      expect(s.sync.streaming!.inReplyTo, 'turn-A');
+
+      // A reasoning delta claiming a DIFFERENT turn must not be dropped —
+      // the extension-side live-thinking reconnect fix relies on the app
+      // rendering whatever in_reply_to arrives mid-turn (sync_service.dart
+      // _flushChunks rebuilds the StreamingMessage when ids differ).
+      s.ch.push(ThinkingChunk(inReplyTo: 'turn-B', delta: 'reasoning'));
+      await _settle();
+
+      expect(s.sync.streaming!.inReplyTo, 'turn-B');
+      expect(s.sync.streaming!.thinkingBuffer, 'reasoning');
+      s.conn.dispose();
+      s.sync.dispose();
+    },
+  );
+
+  test(
     'clearActiveSession wipes rows, index, and in-memory turn state',
     () async {
       final s = await setup();

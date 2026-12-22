@@ -1371,6 +1371,67 @@ describe("multi-channel broadcast (W2D)", () => {
     expect(sent.filter((d) => d.inner.type === "thinking_chunk")).toHaveLength(0);
   });
 
+  // BUG A: mid-turn app flap must not suppress the rest of the turn —
+  // _onPeerDisconnect keeps _currentTurnId while the agent run is active,
+  // so post-reconnect thinking_chunk deltas keep flowing (capability is
+  // restored by the app's session_sync on re-attach).
+  test("mid-turn last-owner disconnect keeps _currentTurnId; reconnect resumes thinking_chunk", async () => {
+    const harness = captureEventHarness();
+    // Reconnect (known-peer ping) needs a canonical-key peer id — same fixture
+    // as the "paired → started, listener re-installed" test.
+    const OWNER = OWNER_STANDARD_FIXTURE;
+    await _pairForTest(OWNER);
+    relayRef.current!.emit("message", makeInnerLine(OWNER, { type: "session_sync", id: "sync-flap-1", thinking: true }));
+    await new Promise<void>((r) => setImmediate(r));
+
+    const onInput = captureEventHandler("input");
+    const onUpdate = captureEventHandler("message_update");
+    harness.handler("agent_start")({ type: "agent_start" });
+    onInput({ source: "terminal", text: "hello" } as unknown as Parameters<typeof onInput>[0]);
+    const turnBefore = _getCurrentTurnIdForTest();
+    expect(turnBefore).not.toBeNull();
+
+    // Last owner flaps mid-turn → turn id SURVIVES (run still active).
+    _onPeerDisconnect(OWNER);
+    expect(_getCurrentTurnIdForTest()).toBe(turnBefore);
+
+    // Reconnect (known-peer ping) + re-declare thinking capability via sync.
+    relayRef.current!.emit("message", makeInnerLine(OWNER, { type: "ping", id: "ping-flap" }));
+    await vi.waitFor(() => expect(_getState()).toBe("paired"), { timeout: 2000 });
+    relayRef.current!.emit("message", makeInnerLine(OWNER, { type: "session_sync", id: "sync-flap-2", thinking: true }));
+    await new Promise<void>((r) => setImmediate(r));
+
+    // Subsequent thinking deltas resume flowing to the re-attached owner.
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    onUpdate({ assistantMessageEvent: { type: "thinking_delta", delta: "resumed" } } as unknown as Parameters<typeof onUpdate>[0]);
+    const sent = relayRef.current!.send.mock.calls.slice(sendsBefore)
+      .map((c) => c[0] as string).map(decodeSentCt);
+    const chunks = sent.filter((d) => d.inner.type === "thinking_chunk");
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]!.peer).toBe(OWNER);
+    expect(chunks[0]!.inner).toMatchObject({ delta: "resumed", in_reply_to: turnBefore });
+
+    // Restore module state: end the run so _agentRunActive clears for later tests.
+    harness.handler("agent_end")({ type: "agent_end" });
+    await new Promise<void>((r) => setTimeout(r, 10));
+  });
+
+  test("last-owner disconnect with NO active run still clears _currentTurnId", async () => {
+    const OWNER = "ownerIdle__99999999";
+    await _pairForTest(OWNER);
+    const harness = captureEventHarness();
+    // Guarantee no run is active regardless of module-flag leakage: agent_end
+    // defers the clear by one macrotask tick.
+    harness.handler("agent_end")({ type: "agent_end" });
+    await new Promise<void>((r) => setTimeout(r, 10));
+    const onInput = captureEventHandler("input");
+    onInput({ source: "terminal", text: "hello" } as unknown as Parameters<typeof onInput>[0]);
+    expect(_getCurrentTurnIdForTest()).not.toBeNull();
+
+    _onPeerDisconnect(OWNER);
+    expect(_getCurrentTurnIdForTest()).toBeNull();
+  });
+
   test("session_sync from owner A → session_history reply only to A", async () => {
     await _pairForTest("ownerA__1234567890");
     await _pairAdditionalForTest("ownerB__abcdefghij", "Android");
