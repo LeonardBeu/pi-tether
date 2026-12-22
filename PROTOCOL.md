@@ -1,54 +1,54 @@
 # Pi Tether — Protocol & Security
 
-Documentação canônica do protocolo Pi Tether e do modelo de proteção.
-Atualizada em 2026-07-18.
+Canonical documentation of the Pi Tether protocol and trust model.
+Updated 2026-07-18.
 
 ---
 
-## Visão de 30 segundos
+## 30-second overview
 
-- **Mesh de agentes coding** rodando em múltiplos PCs do mesmo usuário
-- **Cada PC** roda o `pi-extension` (Node.js daemon) com **uma Pi-key** Ed25519 no Keychain do sistema (macOS/Linux/Windows)
-- **Celular** é o **autenticador inicial** (estilo WhatsApp Web QR) — depois do pareamento, PCs operam autonomamente entre si
-- **Owner-key** Ed25519 vive no Keychain do celular (iOS Keychain / Android Block Store), sincroniza entre devices do mesmo Apple ID / Google Account
-- **Relay** WebSocket roteia e armazena/verifica `mesh_versions` assinadas pelo Owner; autoriza co-membership direta
-- **Cross-PC routing** por Pi-key canônica no Relay; a Extension `0.6` mantém por uma release o prefixo wire legado para interoperar com Extensions antigas, sem substituir aliases receiver-local públicos
+- **Mesh of coding agents** running across multiple PCs of the same user
+- **Each PC** runs `pi-extension` (Node.js daemon) with **one Ed25519 Pi-key** in the system Keychain (macOS/Linux/Windows)
+- **The phone** is the **initial authenticator** (WhatsApp-Web-style QR) — after pairing, PCs operate autonomously among themselves
+- **Owner-key** Ed25519 lives in the phone Keychain (iOS Keychain / Android Block Store), synced across devices of the same Apple ID / Google Account
+- **Relay** WebSocket routes and stores/verifies `mesh_versions` signed by the Owner; authorizes direct co-membership
+- **Cross-PC routing** by canonical Pi-key at the Relay; Extension `0.6` keeps the legacy wire prefix for one release to interoperate with older Extensions, without replacing public receiver-local aliases
 
 ---
 
-## Identidades
+## Identities
 
-| Chave | Algoritmo | Onde mora | Quem cria | Quem usa |
+| Key | Algorithm | Where it lives | Who creates it | Who uses it |
 |---|---|---|---|---|
-| **Owner-key** | Ed25519 | iOS Keychain (sync iCloud) / Android Block Store (sync Google) | App mobile no 1º boot | Assina `mesh_versions`, prova autoridade pra parear/revogar PCs |
-| **Pi-key** | Ed25519 | `@napi-rs/keyring` no PC (Keychain macOS / libsecret Linux / Credential Manager Windows). Fallback `~/.pi/remote/identity.json` (`0600`) com warning em sistemas headless | pi-extension no 1º boot | Autentica a conexão WS no relay e fornece a identidade técnica canônica usada no `from_pc` autenticado e no roteamento por `to_pc`; não assina envelopes cross-PC individuais |
-| **App-key** | Ed25519 efêmera | RAM do app mobile | App por sessão de pareamento | Establishment de canal autenticado durante pair |
+| **Owner-key** | Ed25519 | iOS Keychain (iCloud sync) / Android Block Store (Google sync) | Mobile app on first boot | Signs `mesh_versions`, proves authority to pair/revoke PCs |
+| **Pi-key** | Ed25519 | `@napi-rs/keyring` on the PC (macOS Keychain / libsecret Linux / Windows Credential Manager). Fallback `~/.pi/remote/identity.json` (`0600`) with a warning on headless systems | pi-extension on first boot | Authenticates the WS connection to the relay and provides the canonical technical identity used in authenticated `from_pc` and `to_pc` routing; does not sign individual cross-PC envelopes |
+| **App-key** | Ephemeral Ed25519 | Mobile app RAM | App per pairing session | Authenticated channel establishment during pair |
 
-**Identidade técnica** de cada Pi/PC é a chave pública Ed25519 bruta de 32 bytes. Nas fronteiras do protocolo, Pi-key e Owner-key usam Base64 RFC 4648 padrão **com padding** como representação canônica; entradas URL-safe ou sem padding podem ser aceitas apenas para normalização. Nicknames e aliases locais efetivos nunca substituem essa identidade técnica.
+The **technical identity** of each Pi/PC is the raw 32-byte Ed25519 public key. At protocol boundaries, Pi-key and Owner-key use standard Base64 RFC 4648 **with padding** as the canonical representation; URL-safe or unpadded inputs may be accepted only for normalization. Nicknames and effective local aliases never replace this technical identity.
 
-**Constraint fixada**: "1 Pi-key por PC; troca de hardware = re-pareamento". Não há migração de Pi-key entre máquinas. Owner-key compensa (Owner sincroniza cross-device via Keychain do sistema).
+**Fixed constraint**: "1 Pi-key per PC; hardware swap = re-pairing". There is no Pi-key migration between machines. The Owner-key compensates (Owner syncs cross-device via the system Keychain).
 
 ---
 
-## Camadas do protocolo
+## Protocol layers
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
-│  Agent layer       Pi coding agent (futuro: Claude Code, OpenCode)  │
+│  Agent layer       Pi coding agent (future: Claude Code, OpenCode)  │
 ├─────────────────────────────────────────────────────────────────────┤
-│  Envelope          {from, to, id, re, body}  — JSONL 5 campos       │
+│  Envelope          {from, to, id, re, body}  — JSONL 5 fields       │
 ├─────────────────────────────────────────────────────────────────────┤
 │  Routing           Local UDS broker  /  Cross-PC via relay forward  │
-│                    Público [<alias-local-do-receptor>:]<cwd>@<agent>│
-│                    Local <cwd>@<agent>; `broker` reservado          │
+│                    Public [<receiver-local-alias>:]<cwd>@<agent>    │
+│                    Local <cwd>@<agent>; `broker` reserved           │
 ├─────────────────────────────────────────────────────────────────────┤
 │  ACK protocol      received | busy | denied | timeout               │
-│                    Broker/BrokerRemote gera ACK sem LLM             │
+│                    Broker/BrokerRemote generates ACK without LLM    │
 ├─────────────────────────────────────────────────────────────────────┤
-│  Transport         UDS (local)  /  WebSocket sobre TLS (relay)      │
+│  Transport         UDS (local)  /  WebSocket over TLS (relay)       │
 ├─────────────────────────────────────────────────────────────────────┤
 │  Trust             Ed25519 challenge-response                       │
-│                    Owner-sig em mesh_versions                       │
+│                    Owner-sig on mesh_versions                       │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -56,93 +56,87 @@ Atualizada em 2026-07-18.
 
 ## Envelope
 
-Formato único pra todo o sistema. Funciona local (UDS) e cross-PC (relay forward).
+Single format for the whole system. Works locally (UDS) and cross-PC (relay forward).
 
 ```text
 {
   "from": "<sender-name>",
   "to": "<recipient-name>" | ["<r1>", "<r2>"] | "broadcast",
-  "id": "<UUID v7 normal gerado pela Extension>",
+  "id": "<UUID v7 normally generated by the Extension>",
   "re": "<id-of-message-being-replied-to>" | null,
   "body": <any JSON>
 }
 ```
 
 Naming:
-- **Local**: `<cwd>@<agent>`; `broker` é um endereço local reservado.
-- **Endereço público**: `[<alias-local-do-receptor>:]<cwd>@<agent>`; o alias é apresentação/roteamento local ao receptor, não identidade estável nem alegação do remetente.
-- Cada byte UTF-8 fora de `[A-Za-z0-9._-]` no nickname vira `%HH` literal em maiúsculas. Assim `:`, `%`, `~`, espaços, controles e Unicode nunca aparecem crus; `~<prefixo-base64url-da-chave>` é reservado para resolver colisões.
-- Para cada chave canônica, coletam-se candidatos de nickname não vazios das contribuições Owner diretas e escolhe-se o menor já codificado em ASCII; em empate, vence o menor UTF-8 bruto. Ausente/vazio usa `pc-<prefixo-base64url-da-chave-canônica>` com prefixo inicial de 8 caracteres. Reservam-se todas as bases e, em colisões, cada candidato recebe `~<prefixo-da-chave-base64url>`, expandido adaptativamente dos 8 caracteres até a chave completa de 43 caracteres para não colidir; assim chave→alias e alias→chave são bijetivos.
-- Ao enviar, um alias remoto conhecido vence primeiro. A exceção é um endereço Windows de drive absoluto (`C:\...@agent`) exatamente registrado, que permanece local; outros endereços locais exatos são fallback quando não resolvem para alias remoto. O alias remoto resolve para a Pi-key canônica e o `to_pc` canônico é o alvo técnico.
-- Durante a compatibilidade de uma release da Extension `0.6`, o prefixo cross-PC no wire é o nickname assinado bruto selecionado deterministicamente ou, sem nickname, os primeiros 8 caracteres da Pi-key canônica Base64 padrão com padding. Esse label legado nunca vira identidade, autorização ou endereço público.
-- Ao receber pelo relay, o broker renderiza `envelope.from` com seu próprio alias local para `from_pc` e remove apenas o prefixo de apresentação/compatibilidade de destino: o relay já entregou ao PC autenticado selecionado por `to_pc`. ACKs retornam ao `from` wire exato recebido.
+- **Local**: `<cwd>@<agent>`; `broker` is a reserved local address.
+- **Public address**: `[<receiver-local-alias>:]<cwd>@<agent>`; the alias is receiver-local presentation/routing, not a stable identity nor a sender claim.
+- Every UTF-8 byte outside `[A-Za-z0-9._-]` in the nickname becomes literal uppercase `%HH`. That way `:`, `%`, `~`, spaces, controls and Unicode never appear raw; `~<base64url-key-prefix>` is reserved to resolve collisions.
+- For each canonical key, non-empty nickname candidates are collected from direct Owner contributions and the smallest already ASCII-encoded one wins; on a tie, the smallest raw UTF-8 wins. Missing/empty falls back to `pc-<base64url-prefix-of-canonical-key>` with an initial 8-character prefix. All bases are reserved and, on collisions, each candidate gets `~<base64url-key-prefix>`, adaptively expanded from 8 characters up to the full 43-character key to avoid collision; that way key→alias and alias→key are bijective.
+- When sending, a known remote alias wins first. The exception is an exactly registered Windows absolute-drive address (`C:\...@agent`), which stays local; other exact local addresses are fallback when they do not resolve to a remote alias. The remote alias resolves to the canonical Pi-key and the canonical `to_pc` is the technical target.
+- During the one-release compatibility window of Extension `0.6`, the cross-PC prefix on the wire is the raw signed nickname selected deterministically or, without a nickname, the first 8 characters of the canonical padded standard Base64 Pi-key. That legacy label never becomes identity, authorization or public address.
+- When receiving over the relay, the broker renders `envelope.from` with its own local alias for `from_pc` and strips only the destination presentation/compatibility prefix: the relay already delivered to the authenticated PC selected by `to_pc`. ACKs return to the exact wire `from` received.
 
-UUID v7 garante ordenação temporal sem coordenação para envelopes normais gerados pela Extension.
+UUID v7 gives temporal ordering without coordination for normal Extension-generated envelopes.
 
 ---
 
 ## ACK protocol
 
-Em unicast, cada chamada de `agent_send` aguarda um ACK rápido (default 5s) gerado pelo `Broker` local ou pelo `BrokerRemote` receptor após a entrega — não pelo LLM. Custo: microsegundos local, milissegundos cross-PC. Os resultados públicos atuais de unicast são `received | denied | timeout`; broadcast é enviado como `sent`, sem ACK.
+In unicast, each `agent_send` call waits for a fast ACK (default 5s) generated by the local `Broker` or the receiving `BrokerRemote` after delivery — not by the LLM. Cost: microseconds locally, milliseconds cross-PC. The current public unicast results are `received | denied | timeout`; broadcast is sent as `sent`, without ACK.
 
-| Status compatível de ACK | Significado |
+| Compatible ACK status | Meaning |
 |---|---|
-| `received` | Peer online aceitou/recebeu a mensagem, inclusive durante um turn; ela será processada no turno atual ou seguinte. |
-| `busy` | Compatibilidade defensiva com um broker líder antigo: a mensagem foi descartada. Não é comportamento atual; reinicie/substitua o líder antigo antes de reenviar. |
-| `denied` | Peer recusou; abandona. |
-| `timeout` | ACK não chegou em 5s; silêncio genuíno não tem reason. |
+| `received` | Online peer accepted/received the message, including during a turn; it will be processed in the current or next turn. |
+| `busy` | Defensive compatibility with an old leader-based broker: the message was dropped. Not current behavior; restart/replace the old leader before resending. |
+| `denied` | Peer refused; give up. |
+| `timeout` | ACK did not arrive within 5s; genuine silence has no reason. |
 
-Os motivos fechados do relay são `offline`, `not_authorized` e `bad_envelope`: `offline → timeout`; `not_authorized | bad_envelope → denied`. O resultado carrega reason/error explícito (`transport_error: <reason>`) quando o relay confiável o informou.
+The relay's closed set of reasons is `offline`, `not_authorized` and `bad_envelope`: `offline → timeout`; `not_authorized | bad_envelope → denied`. The result carries an explicit reason/error (`transport_error: <reason>`) when the trusted relay reported one.
 
-**Reply de conteúdo** é assíncrona: peer responde com **outro send normal** carregando `re: <send-id-original>`. Sender vê a reply na inbox no próximo turn. `agent_request` continua disponível apenas como comportamento legado/deprecado; o fluxo preferido é `agent_send` + reply assíncrona.
+**Content reply** is asynchronous: the peer responds with **another normal send** carrying `re: <original-send-id>`. The sender sees the reply in the inbox on the next turn. `agent_request` remains available only as legacy/deprecated behavior; the preferred flow is `agent_send` + async reply.
 
 ---
 
 ## Cross-PC routing
 
-Hoje cross-PC é mediado pelo relay (não P2P direto — fica pra futuro).
+Today cross-PC is mediated by the relay (not direct P2P — that's for the future).
 
-A Extension `0.6` inclui por uma release um label wire legado para a janela
-mixed-version. Nova↔antiga funciona quando os dois lados selecionam o mesmo
-nickname assinado, único e sem `:`, ou quando nenhum tem nickname e ambos usam o
-prefixo de 8 caracteres da chave Base64 padrão canônica. Nicknames com delimitador
-ou colisão e visões divergentes de nickname não são cobertos; o receptor antigo
-pode descartá-los silenciosamente. Por isso todos os participantes Extension/MCP
-devem ser atualizados na mesma janela de manutenção, não gradualmente.
+Extension `0.6` includes, for one release, a legacy wire label for the mixed-version window. New↔old works when both sides select the same unique, `:`-free signed nickname, or when neither has a nickname and both use the 8-character prefix of the canonical padded standard Base64 key. Nicknames with the delimiter or collisions, and divergent nickname views, are not covered; the old receiver may drop them silently. That is why all Extension/MCP participants must be updated in the same maintenance window, not gradually.
 
-### Frame wire WS (Pi-A → Relay)
+### WS wire frame (Pi-A → Relay)
 
 ```jsonc
 {
   "type": "pi_envelope",
-  "to_pc": "<Pi-B-key Base64 RFC 4648 padrão com padding>",
+  "to_pc": "<Pi-B-key padded standard Base64 RFC 4648>",
   "envelope": {
-    "from": "<label-wire-legado-de-A>:/Users/alice/projeto@frontend",
-    "to": "<label-wire-legado-de-B>:/home/bob/projeto@backend",
-    // demais campos do envelope
+    "from": "<A-legacy-wire-label>:/Users/alice/projeto@frontend",
+    "to": "<B-legacy-wire-label>:/home/bob/projeto@backend",
+    // remaining envelope fields
   }
 }
 ```
 
-### Frame entregue pelo relay (Relay → Pi-B)
+### Frame delivered by the relay (Relay → Pi-B)
 
 ```jsonc
 {
   "type": "pi_envelope_in",
-  "from_pc": "<Pi-A-key canônica Base64 RFC 4648 padrão com padding, autenticada>",
-  "envelope": { /* envelope encaminhado */ }
+  "from_pc": "<canonical authenticated Pi-A-key, padded standard Base64 RFC 4648>",
+  "envelope": { /* forwarded envelope */ }
 }
 ```
 
-### Autorização e anti-spoof
+### Authorization and anti-spoof
 
-Antes de consultar presença do destino, o Relay permite `A → B` somente se encontrar **um** blob corretamente assinado por um Owner que liste diretamente ambas as Pi-keys. Essa checagem valida assinatura e conteúdo, mas não prova que o Owner pareou ou controla qualquer Pi. Não há fechamento transitivo: `{A,B}` e `{B,C}` não autoriza `A → C`. Um membro malformado invalida toda a contribuição daquele Owner. O cache por remetente é limitado a 1.024 entradas; grants positivos expiram em até 60 segundos e misses negativos em 1 segundo.
+Before consulting destination presence, the Relay allows `A → B` only if it finds **one** blob correctly signed by an Owner that lists both Pi-keys directly. That check validates signature and content, but does not prove the Owner paired or controls any Pi. There is no transitive closure: `{A,B}` and `{B,C}` do not authorize `A → C`. A malformed member invalidates that Owner's entire contribution. The per-sender cache is limited to 1,024 entries; positive grants expire within 60 seconds and negative misses within 1 second.
 
-No receptor, `from_pc` canônico e autenticado é a única identidade técnica: ele deve pertencer ao snapshot de irmãos diretos, ou o frame é rejeitado. O receptor substitui o prefixo de `envelope.from` pelo seu alias local para essa chave e remove só o prefixo de apresentação/compatibilidade de `envelope.to`, pois `to_pc` já selecionou o destino técnico. Texto de nickname/prefixo enviado pelo remetente nunca é identidade nem regra anti-spoof.
+On the receiver, the canonical authenticated `from_pc` is the only technical identity: it must belong to the direct-siblings snapshot, or the frame is rejected. The receiver replaces the `envelope.from` prefix with its local alias for that key and strips only the presentation/compatibility prefix of `envelope.to`, since `to_pc` already selected the technical destination. Nickname/prefix text sent by the sender is never identity nor an anti-spoof rule.
 
-### Erros de transporte com proveniência confiável
+### Transport errors with trusted provenance
 
-O relay envia erros como o seguinte `pi_envelope_in` reservado:
+The relay sends errors as the following reserved `pi_envelope_in`:
 
 ```jsonc
 {
@@ -150,9 +144,9 @@ O relay envia erros como o seguinte `pi_envelope_in` reservado:
   "from_pc": "_relay",
   "envelope": {
     "from": "_relay",
-    "to": "<endereço original não vazio ou _unknown>",
-    "id": "<UUID válido para o parser da Extension; atualmente UUIDv4>",
-    "re": "<UUID original válido ou null>",
+    "to": "<original non-empty address or _unknown>",
+    "id": "<valid UUID for the Extension parser; currently UUIDv4>",
+    "re": "<original valid UUID or null>",
     "body": {
       "type": "transport_error",
       "reason": "offline | not_authorized | bad_envelope"
@@ -161,67 +155,67 @@ O relay envia erros como o seguinte `pi_envelope_in` reservado:
 }
 ```
 
-Somente esse outer autenticado, com essa gramática interna exata, reason fechado e correlação UUID válida, pode virar localmente `from: "broker"` e liquidar uma operação pendente. Um erro confiável é consumido internamente no máximo uma vez. Frames outer privilegiados `_relay` malformados são descartados. Já conteúdo com forma `transport_error` de um peer comum — inclusive texto `_relay` — continua conteúdo comum de inbox/handler, mas nunca liquida pending maps nem ganha proveniência `broker`.
+Only this authenticated outer frame, with exactly this internal grammar, closed reason set and valid UUID correlation, may locally become `from: "broker"` and settle a pending operation. A trusted error is consumed internally at most once. Malformed privileged `_relay` outer frames are dropped. Content shaped like `transport_error` from an ordinary peer — including `_relay` text — remains ordinary inbox/handler content, but never settles pending maps nor gains `broker` provenance.
 
-### Compatibilidade e rollout
+### Compatibility and rollout
 
-Implante o Relay `0.3` primeiro: uma Extension antiga pode consumir os erros UUID do Relay novo. Depois coordene a atualização para Extension `0.6` e minimize o período com Extensions antigas e novas, pois a interoperabilidade de wire labels mistos fora dos casos limitados descritos acima permanece adiada. A Extension `0.6` aceita o ID legado lowercase de 32 hex apenas no caminho autenticado e fechado de erro `_relay`, para Relay antigo ou rollback do Relay; esse shim não é o motivo de Relay-first ser seguro. Envelopes comuns continuam exigindo UUID.
+Deploy Relay `0.3` first: an old Extension can consume the UUID errors from the new Relay. Then coordinate the update to Extension `0.6` and minimize the period with old and new Extensions side by side, since wire-label mixed-version interoperability beyond the limited cases above remains deferred. Extension `0.6` accepts the legacy lowercase 32-hex ID only on the authenticated, closed `_relay` error path, for old Relay or Relay rollback; that shim is not the reason Relay-first is safe. Normal envelopes still require UUID.
 
 ---
 
 ## Mesh membership
 
-`mesh_versions` é o "cartório" assinado pelo Owner.
+`mesh_versions` is the Owner-signed "notary".
 
-### Estrutura
+### Structure
 
-Blob canônico decodificado e assinado pelo Owner:
+Canonical blob decoded and signed by the Owner:
 
 ```json
 {
   "version": 7,
   "issued_at": 1780000000000,
-  "owner_pk": "<Owner-key Base64 padrão com padding, 32B>",
+  "owner_pk": "<Owner-key padded standard Base64, 32B>",
   "members": [
-    { "remote_epk": "<Pi-key Base64 padrão com padding, 32B>", "relay_url": "wss://...", "paired_at": "2026-05-22T...", "nickname": "casa" },
-    { "remote_epk": "<Pi-key Base64 padrão com padding, 32B>", "relay_url": "wss://...", "paired_at": "2026-05-23T...", "nickname": null }
+    { "remote_epk": "<Pi-key padded standard Base64, 32B>", "relay_url": "wss://...", "paired_at": "2026-05-22T...", "nickname": "casa" },
+    { "remote_epk": "<Pi-key padded standard Base64, 32B>", "relay_url": "wss://...", "paired_at": "2026-05-23T...", "nickname": null }
   ]
 }
 ```
 
-O envelope wire/storage carrega esse JSON canônico como `blob` Base64 e sua assinatura Ed25519 como `sig` Base64:
+The wire/storage envelope carries that canonical JSON as Base64 `blob` and its Ed25519 signature as Base64 `sig`:
 
 ```json
 {
-  "blob": "<Base64 padrão do JSON canônico acima>",
-  "sig": "<Base64 padrão da assinatura Ed25519 do blob por owner_sk>"
+  "blob": "<standard Base64 of the canonical JSON above>",
+  "sig": "<standard Base64 Ed25519 signature of the blob by owner_sk>"
 }
 ```
 
-`nickname` pode faltar, ser `null` ou string. Apenas contribuições Owner válidas que contêm diretamente a Pi local podem adicionar irmãos; histórico, transitividade e nickname não concedem confiança.
+`nickname` may be missing, `null` or a string. Only valid Owner contributions that directly contain the local Pi can add siblings; history, transitivity and nicknames grant no trust.
 
 ### Storage
 
-Relay armazena o blob inteiro em SQLite, indexado por `owner_pk_hash`: SHA-256 em hexadecimal minúsculo dos 32 bytes brutos decodificados da Owner-key.
+The Relay stores the whole blob in SQLite, indexed by `owner_pk_hash`: SHA-256 in lowercase hex of the decoded raw 32 Owner-key bytes.
 
-- **POST /mesh/<hash>**: cliente publica nova versão (relay verifica assinatura + version monotônica)
-- **GET /mesh/<hash>**: cliente lê última versão; valida assinatura localmente
+- **POST /mesh/<hash>**: client publishes a new version (relay verifies signature + monotonic version)
+- **GET /mesh/<hash>**: client reads the latest version; validates the signature locally
 
-LWW (last-write-wins) em conflito concorrente. Anti-rollback via version monotônica.
+LWW (last-write-wins) on concurrent conflict. Anti-rollback via monotonic version.
 
 ### Self-revoke
 
-Pi-extension faz polling periódico. Se sua Pi-pubkey saiu de `members`, faz self-revoke (sai do mesh) graciosamente.
+pi-extension polls periodically. If its Pi-pubkey left `members`, it gracefully self-revokes (leaves the mesh).
 
-Detalhes em `plan/24-mesh-membership.md`.
+Details in `plan/24-mesh-membership.md`.
 
 ---
 
 ## App actions
 
-Vocabulário curado de ações tipadas que o app mobile invoca sobre a sessão do Pi pareado. **Não é** um picker genérico de slash commands — cada ação tem payload estruturado e mapeia pra uma API pública do SDK. Pi-extension lida; app não parseia nada.
+Curated vocabulary of typed actions the mobile app invokes on the paired Pi session. **Not** a generic slash-command picker — each action has a structured payload and maps to a public SDK API. pi-extension handles it; the app parses nothing.
 
-| Action | ClientMessage | SDK call no pi-extension |
+| Action | ClientMessage | SDK call in pi-extension |
 |---|---|---|
 | Compact context | `session_compact` | `ctx.compact()` |
 | New session | `session_new` | `ctx.newSession()` |
@@ -229,7 +223,7 @@ Vocabulário curado de ações tipadas que o app mobile invoca sobre a sessão d
 | Set thinking | `thinking_set {level}` | `pi.setThinkingLevel(level)` |
 | List models | `list_models` | `ModelRegistry.getAvailable()` |
 
-### Wire — exemplos
+### Wire — examples
 
 ```json
 // Request
@@ -257,250 +251,224 @@ Vocabulário curado de ações tipadas que o app mobile invoca sobre a sessão d
 }
 ```
 
-### Thinking levels (enum fixo)
+### Thinking levels (fixed enum)
 
 ```
 "off" | "minimal" | "low" | "medium" | "high" | "xhigh"
 ```
 
-`"xhigh"` só é honrado em famílias de modelo específicas (Anthropic 4.x reasoning, OpenAI o-series). Pi cai pra um nível vizinho quando não suporta — sem erro.
+`"xhigh"` is only honored on specific model families (Anthropic 4.x reasoning, OpenAI o-series). Pi falls back to a neighboring level when unsupported — no error.
 
 ### Side-effects
 
-Os replies (`action_ok` / `models_list`) só confirmam dispatch. Efeitos visíveis chegam pelos canais normais:
-- Compact concluído → `agent_chunk`/`agent_done` no chat
-- Modelo trocado → evento `model_select` broadcast pra todos os owners conectados
-- Nova sessão → `pair_ok` (ou equivalente) com novo `session_started_at`
+The replies (`action_ok` / `models_list`) only confirm dispatch. Visible effects arrive through the normal channels:
+- Compact finished → `agent_chunk`/`agent_done` in chat
+- Model changed → `model_select` event broadcast to all connected owners
+- New session → `pair_ok` (or equivalent) with new `session_started_at`
 
-### Por que ações tipadas em vez de picker genérico
+### Why typed actions instead of a generic picker
 
-O SDK `@mariozechner/pi-coding-agent` não expõe API genérica de invocação dos slash commands builtin (`/compact`, `/model`, `/fork`, `/copy`, etc.) — apenas alguns têm equivalente em `ExtensionContextActions`. Tentar espelhar o picker do TUI exigiria mirror manual da lista builtin + matriz de invocabilidade + UX de chip canonizado, com vários comandos sendo só hint informativo. Vocabulário tipado é mais simples, mais honesto, e cobre 100% das ações que fazem sentido em mobile. Padrão validado pelo adapter `pi-telegram` (mesmo abordagem: vocabulário curado, sem picker genérico).
+The `@mariozechner/pi-coding-agent` SDK exposes no generic invocation API for the builtin slash commands (`/compact`, `/model`, `/fork`, `/copy`, etc.) — only some have an `ExtensionContextActions` equivalent. Mirroring the TUI picker would require a manual mirror of the builtin list + invocability matrix + canonicalized chip UX, with several commands being purely informative hints. A typed vocabulary is simpler, more honest, and covers 100% of the actions that make sense on mobile. Pattern validated by the `pi-telegram` adapter (same approach: curated vocabulary, no generic picker).
 
-Detalhes em `plan/28-pi-commands.md`.
+Details in `plan/28-pi-commands.md`.
 
 ---
 
-## Imagens (plan/30)
+## Images (plan/30)
 
-`user_message` aceita um anexo de imagem inline (uma por mensagem hoje),
-opcional e retrocompatível — mensagem só-texto não muda no fio.
+`user_message` accepts one inline image attachment (one per message today), optional and backward-compatible — a text-only message is unchanged on the wire.
 
 ### Wire
-ClientMessage `user_message` ganha `images?`:
+ClientMessage `user_message` gains `images?`:
 
 ```jsonc
-{ "type": "user_message", "id": "msg-1", "text": "o que é isto?",
+{ "type": "user_message", "id": "msg-1", "text": "what is this?",
   "images": [{ "data": "<base64>", "mime": "image/jpeg" }] }
 ```
 
-`WireImage = { data: string /* base64 */, mime: string }`. O echo ServerMessage
-`user_message` (broadcast a todos os owners) também carrega `images`, pra cada
-device renderizar o mesmo balão.
+`WireImage = { data: string /* base64 */, mime: string }`. The echo ServerMessage
+`user_message` (broadcast to all owners) also carries `images`, so each device
+renders the same bubble.
 
-### Mapeamento pro modelo
-O Pi monta o content multimodal do SDK na ordem **imagem(ns) → texto**:
+### Mapping to the model
+Pi assembles the SDK multimodal content in the order **image(s) → text**:
 `[{ type:"image", data, mimeType: mime }, { type:"text", text }]` →
-`sendUserMessage(content)`. `mime` (wire) vira `mimeType` (SDK). Sem `images` →
-`sendUserMessage(text)` (string), idêntico ao anterior.
+`sendUserMessage(content)`. `mime` (wire) becomes `mimeType` (SDK). Without `images` →
+`sendUserMessage(text)` (string), identical to before.
 
-### Capacidade do modelo
-`WireModel` (em `models_list` / `current`) ganha `vision: boolean`, derivado de
-`Model.input.includes("image")`. O app desabilita o anexo quando o modelo ativo
-tem `vision:false`.
+### Model capability
+`WireModel` (in `models_list` / `current`) gains `vision: boolean`, derived from
+`Model.input.includes("image")`. The app disables the attachment when the active model
+has `vision:false`.
 
-### Transporte
-A imagem vai **inline** na `user_message` (base64), dentro do `ct` atual: no caminho App↔Pi ele pode ser encaminhado sem parse, mas é Base64 de JSON em claro, não ciphertext/E2E, e o operador do relay pode lê-lo. Custo: double-base64 (~+77%),
-aceito nesta fatia por usar imagem comprimida (~150–400 KB). Histórico/
-`session_sync` trafega os bytes (decisão #8). Canal binário fica pra Trilha 2.
+### Transport
+The image travels **inline** in `user_message` (base64), inside the current `ct`: on the App↔Pi path it may be forwarded without parsing, but it is Base64 of cleartext JSON, not ciphertext/E2E, and the relay operator can read it. Cost: double-base64 (~+77%), accepted in this slice because it uses compressed images (~150–400 KB). History/`session_sync` carries the bytes (decision #8). A binary channel is for Track 2.
 
 ---
 
 ## Thinking (plan/73)
 
-O pi-extension emite o **conteúdo de raciocínio** (thinking) do turn do
-agente — stream ao vivo e replay no histórico — **só pra apps que declararam
-a capacidade**. Apps antigos não recebem nenhuma frame nova: capability é
-**aprendido** (`session_sync.thinking`), não assumido — um `type` desconhecido
-viraria bolha de erro (`unsupported_type`) no app velho.
+pi-extension emits the agent turn's **reasoning content** (thinking) — live stream and history replay — **only to apps that declared the capability**. Old apps receive no new frames: the capability is **learned** (`session_sync.thinking`), not assumed — an unknown `type` would become an error bubble (`unsupported_type`) on the old app.
 
 ### Wire
-ClientMessage `session_sync` ganha `thinking?` (declaração por sender):
+ClientMessage `session_sync` gains `thinking?` (per-sender declaration):
 
 ```jsonc
 { "type": "session_sync", "id": "sync-1", "limit": 50, "thinking": true }
 ```
 
-A extensão memoriza a capacidade por peer a partir do primeiro sync que
-declara; `thinking_chunk` vai só pra esses owners.
+The extension memorizes the capability per peer from the first sync that declares it; `thinking_chunk` goes only to those owners.
 
-ServerMessage `thinking_chunk` — delta de raciocínio do turn corrente,
-mesmo binding de turn do `agent_chunk`:
+ServerMessage `thinking_chunk` — reasoning delta of the current turn, same turn binding as `agent_chunk`:
 
 ```jsonc
-{ "type": "thinking_chunk", "in_reply_to": "<turn id>", "delta": "vou ler o arquivo…" }
+{ "type": "thinking_chunk", "in_reply_to": "<turn id>", "delta": "I'll read the file…" }
 ```
 
-Evento de histórico `thinking` — replay no `session_sync`, **antes** do
-`agent_message` da mesma mensagem (ordem do content-array do SDK: blocos de
-thinking precedem texto), com o mesmo `in_reply_to`:
+History event `thinking` — replay in `session_sync`, **before** the `agent_message` of the same message (SDK content-array order: thinking blocks precede text), with the same `in_reply_to`:
 
 ```jsonc
-{ "ts": 1782250000000, "type": "thinking", "in_reply_to": "sync_1782250000000", "text": "raciocínio…" }
+{ "ts": 1782250000000, "type": "thinking", "in_reply_to": "sync_1782250000000", "text": "reasoning…" }
 ```
 
-Emitido só quando o sender pediu `thinking: true` (neste ou num sync
-anterior). Peer sem a flag vê exatamente o histórico de antes.
+Emitted only when the sender asked for `thinking: true` (in this or an earlier sync). A peer without the flag sees exactly the old history.
 
-### Limite de tamanho
-Texto de thinking é truncado a **16 KB** por evento com sufixo
-`… (truncated)`, pra o `session_history` ficar sob o teto de **4 MiB** do
-relay. Deltas ao vivo não têm clamp por chunk (só o gate por capacidade).
+### Size limit
+Thinking text is truncated to **16 KB** per event with the `… (truncated)` suffix, to keep `session_history` under the relay's **4 MiB** cap. Live deltas have no per-chunk clamp (only the capability gate).
 
-### Transporte
-`ct` é Base64 de JSON em claro (não ciphertext/E2E) — o operador do relay
-lê os deltas de raciocínio, igual aos demais frames. Relay inalterado.
+### Transport
+`ct` is Base64 of cleartext JSON (not ciphertext/E2E) — the relay operator reads the reasoning deltas, like all other frames. Relay unchanged.
 
-Detalhes em `plan/73-thinking-content.md`.
+Details in `plan/73-thinking-content.md`.
 
 ---
 
-## Mensagem enfileirada durante turn ativo
+## Queued message during an active turn
 
-Fila curta **Pi-side, em memória**, de propriedade do Android: enquanto há turn
-ativo, o app pode guardar próximos prompts textuais de follow-up. A
-Pi-extension drena um item quando o turn atual acaba. Não é fila offline do
-relay; restart perde o estado.
+Short **Pi-side, in-memory** queue owned by Android: while a turn is active, the app can store upcoming textual follow-up prompts. pi-extension drains one item when the current turn ends. Not a relay offline queue; restart loses the state.
 
 ### Wire
 
 ```jsonc
-// app → Pi-extension
-{ "type": "queued_message_set", "id": "msg-2", "text": "próximo prompt" }
+// app → pi-extension
+{ "type": "queued_message_set", "id": "msg-2", "text": "next prompt" }
 { "type": "queued_message_clear", "id": "clear-1", "target_id": "msg-2" }
 { "type": "queued_message_clear", "id": "clear-all" }
 
-// Pi-extension → app(s)
+// pi-extension → app(s)
 {
   "type": "queued_message_state",
   "id": "msg-2",
-  "text": "próximo prompt",
+  "text": "next prompt",
   "items": [
-    { "id": "msg-2", "text": "próximo prompt", "editable": true, "created_at": 1782250000000 }
+    { "id": "msg-2", "text": "next prompt", "editable": true, "created_at": 1782250000000 }
   ]
 }
-{ "type": "queued_message_state", "items": [] } // vazio
+{ "type": "queued_message_state", "items": [] } // empty
 ```
 
-### Semântica
+### Semantics
 
-- `queued_message_set`: cria/substitui uma pendência textual Android-owned. `id`
-  vira o id do `user_message` drenado.
-- `queued_message_clear.target_id`: cancela um item. Sem `target_id`, cancela
-  todos os itens Android-owned (compat com o antigo clear de slot único).
-- Enquanto o Pi está ocupado, cada mudança broadcasta o estado completo para
-  todos os owners conectados.
-- Se `queued_message_set` chega quando o Pi já está idle, a extensão drena
-  imediatamente como `user_message` normal e broadcasta estado vazio, para não
-  deixar item preso esperando um turn futuro.
-- Drain: quando `currentTurnId == null`, `working != true` e não há compaction
-  ativa, remove um item, broadcasta `queued_message_state`, faz handoff para o
-  SDK, e só então ecoa `user_message` normal para todos os owners.
-- `session_sync`: envia o `queued_message_state` atual antes do histórico.
-- Só texto. `images` seguem apenas no `user_message` imediato.
-- Filas internas do Pi/TUI não são expostas/editáveis neste MVP: a extension API
-  não fornece ids estáveis nem mutação segura dessa fila.
-- Relay inalterado; não há E2E e o operador do relay pode ler o conteúdo atual.
+- `queued_message_set`: creates/replaces one Android-owned textual pending item. The `id` becomes the id of the drained `user_message`.
+- `queued_message_clear.target_id`: cancels one item. Without `target_id`, cancels all Android-owned items (compatible with the old single-slot clear).
+- While the Pi is busy, every change broadcasts the full state to all connected owners.
+- If `queued_message_set` arrives when the Pi is already idle, the extension drains it immediately as a normal `user_message` and broadcasts empty state, so no item is left stuck waiting for a future turn.
+- Drain: when `currentTurnId == null`, `working != true` and no compaction is active, it removes one item, broadcasts `queued_message_state`, hands off to the SDK, and only then echoes the normal `user_message` to all owners.
+- `session_sync`: sends the current `queued_message_state` before the history.
+- Text only. `images` travel only in the immediate `user_message`.
+- The Pi/TUI internal queues are not exposed/editable in this MVP: the extension API provides no stable ids nor safe mutation of that queue.
+- Relay unchanged; there is no E2E and the relay operator can read the current content.
 
 ---
 
-## Pareamento
+## Pairing
 
-QR code mostra Pi-pubkey + room hint + token de uso único.
+QR code shows Pi-pubkey + room hint + single-use token.
 
-1. App escaneia QR, conecta no relay como peer efêmero
-2. App envia `pair_request` assinado com **Owner-sk** (prova autoridade)
-3. Pi-extension valida assinatura, adiciona App-key na sua `peers.json` local
-4. App adiciona Pi-pubkey no seu `mesh_versions` local + publica versão nova no relay
-5. Pi-extension passa a aceitar mensagens daquele Owner
+1. App scans QR, connects to the relay as an ephemeral peer
+2. App sends `pair_request` signed with the **Owner-sk** (proves authority)
+3. pi-extension validates the signature, adds the App-key to its local `peers.json`
+4. App adds the Pi-pubkey to its local `mesh_versions` + publishes a new version on the relay
+5. pi-extension starts accepting messages from that Owner
 
-Múltiplos Owners podem parear o mesmo PC (concomitância — `peers.json` aceita N entries).
+Multiple Owners can pair the same PC (concurrency — `peers.json` accepts N entries).
 
-Detalhes em `plan/04-pairing.md`.
+Details in `plan/04-pairing.md`.
 
 ---
 
-## Modelo de proteção (Trust Model)
+## Trust model
 
-### O que está protegido
+### What IS protected
 
-- **Pareamento autenticado**: pair_request assinado pela Owner-sk; spoofing requer Owner-sk
-- **WS pro relay sobre TLS**: ninguém na rota (ISP, NAT, MITM clássico) vê o tráfego em claro
-- **Cross-PC checagem assinada**: o Relay só encaminha quando encontra um blob corretamente assinado que liste diretamente ambas as Pi-keys, sem transitividade. Isso não prova pareamento ou controle pelo Owner
-- **Anti-spoof entre Pis**: broker aceita somente `from_pc` canônico autenticado que exista entre irmãos diretos e renderiza seu alias local
-- **Anti-rollback de membership em processo**: versão monotônica + assinatura rejeita regressão durante a vida da instância. O floor da Extension reinicia com o processo; `issued_at` é informativo e memberships não expiram. Persistência anti-rollback entre reinícios não é implementada
-- **Pi-secret protegida**: Keychain do sistema (macOS Keychain / libsecret Linux desktop / Credential Manager Windows). Atacante precisa contexto do user logado E unlock do Keychain
-- **Owner-secret protegida**: iOS Keychain / Android Block Store, sincroniza via iCloud/Google account; recuperável trocando de device
+- **Authenticated pairing**: pair_request signed by the Owner-sk; spoofing requires the Owner-sk
+- **WS to the relay over TLS**: nobody on the route (ISP, NAT, classic MITM) sees cleartext traffic
+- **Cross-PC signed check**: the Relay only forwards when it finds a correctly signed blob listing both Pi-keys directly, no transitivity. This does not prove pairing or Owner control
+- **Anti-spoof between Pis**: broker accepts only the authenticated canonical `from_pc` present among direct siblings and renders its local alias
+- **In-process membership anti-rollback**: monotonic version + signature rejects regression during the instance's lifetime. The Extension floor restarts with the process; `issued_at` is informational and memberships do not expire. Cross-restart anti-rollback persistence is not implemented
+- **Pi-secret protected**: system Keychain (macOS Keychain / libsecret Linux desktop / Windows Credential Manager). Attacker needs the logged-in user context AND Keychain unlock
+- **Owner-secret protected**: iOS Keychain / Android Block Store, synced via iCloud/Google account; recoverable by switching devices
 
-### O que NÃO está protegido (declarado honestamente)
+### What is NOT protected (stated honestly)
 
-- **Relay vê plaintext do conteúdo atual**. TLS protege o trânsito, mas App↔Pi usa `ct` como Base64 de JSON em claro (pode ser encaminhado sem parse, não é ciphertext), e conteúdo Pi↔Pi, controle/routing/erros e membership assinada são parseados em memória pelo relay conforme necessário. Operador vê quem manda para quem e o conteúdo. Mitigação: **self-hosting** do relay (open source)
-- **Não há E2E** entre app e pi-extension nem entre Pis cross-PC. **Não afirmamos E2E em copy nenhuma do produto**
-- **Headless Linux** (Docker, VPS sem D-Bus session): Pi-key cai pra arquivo `0600` em disco com warning loud. Atacante com acesso ao user pode ler. Recomenda-se GNOME Keyring / KWallet pra hardening real
-- **Backup encriptado completo** (Time Machine, iCloud Drive criptografado etc) pode carregar a Keychain. Atacante precisa do user passphrase do backup
-- **Clone detection ainda não implementado**: 2 PCs com mesma Pi-key (via cópia de arquivo headless ou comprometimento) podem coexistir no relay sem alerta. Em roadmap (plan/27 Wave E3)
+- **Relay sees plaintext of current content**. TLS protects transit, but App↔Pi uses `ct` as Base64 cleartext JSON (may be forwarded without parsing, it is not ciphertext), and Pi↔Pi content, control/routing/errors and signed membership are parsed in memory by the relay as needed. The operator sees who sends to whom and the content. Mitigation: **self-hosting** the relay (open source)
+- **There is no E2E** between app and pi-extension nor between cross-PC Pis. **We do not claim E2E in any product copy**
+- **Headless Linux** (Docker, VPS without a D-Bus session): Pi-key falls back to a `0600` file on disk with a loud warning. An attacker with user access can read it. GNOME Keyring / KWallet is recommended for real hardening
+- **Full encrypted backup** (Time Machine, encrypted iCloud Drive etc) can carry the Keychain. Attacker needs the backup user passphrase
+- **Clone detection not implemented yet**: 2 PCs with the same Pi-key (via headless file copy or compromise) can coexist on the relay without alert. On the roadmap (plan/27 Wave E3)
 
-### Threat model resumido
+### Threat model summary
 
-| Adversário | Capacidade | Protegido? |
+| Adversary | Capability | Protected? |
 |---|---|---|
-| Network passive | Sniff TLS | ✅ Sim (cipher TLS) |
-| Network active (MITM) | Sniff + inject | ✅ Sim (TLS + Ed25519 pairing) |
-| Operador do relay público | Lê tudo que passa, persiste | ⚠️ Parcial (mitigação: self-host) |
-| Outro user no PC do alvo | Lê filesystem do alvo | ✅ Sim (Keychain user-bound) |
-| Atacante com root no PC do alvo | Memory dump, processo injection | ❌ Não (modelo de threat aceitável: root = jogo perdido) |
-| Atacante com backup do disco | Restaura disco em outro Mac | ✅ Sim em macOS com FileVault on (recomendado) |
-| Atacante que rouba só `peers.json` | Vê metadata pública (Owner-pubkeys + nicks) | Privacy issue, não impersonation |
+| Network passive | Sniff TLS | ✅ Yes (TLS cipher) |
+| Network active (MITM) | Sniff + inject | ✅ Yes (TLS + Ed25519 pairing) |
+| Public relay operator | Reads and persists everything passing through | ⚠️ Partial (mitigation: self-host) |
+| Another user on the target PC | Reads target filesystem | ✅ Yes (user-bound Keychain) |
+| Attacker with root on the target PC | Memory dump, process injection | ❌ No (acceptable threat model: root = game over) |
+| Attacker with a disk backup | Restores disk on another Mac | ✅ Yes on macOS with FileVault on (recommended) |
+| Attacker who steals only `peers.json` | Sees public metadata (Owner-pubkeys + nicks) | Privacy issue, not impersonation |
 
 ---
 
 ## Failure modes
 
-| Falha | Comportamento |
+| Failure | Behavior |
 |---|---|
-| Relay desconecta | pi-extension reconnect com backoff; agentes locais continuam falando entre si via UDS broker |
-| Pi-B offline durante envio cross-PC | Sender recebe `timeout` com `transport_error: offline` imediatamente. Sem queue offline no relay |
-| Nenhum blob corretamente assinado lista Pi-A e Pi-B diretamente | Sender recebe `denied` com `transport_error: not_authorized`; a checagem ocorre antes de presença |
-| Owner revoga Pi-A da mesh | Pi-A detecta na próxima poll de mesh_versions, faz self-revoke, sai gracefully |
-| WS Pi reconecta frequente (NAT timeout) | Relay dedupa peer_online emit (transição offline→online apenas); cliente dedupa snapshots idênticos |
-| Relay crash | Tudo cross-PC para; agentes locais continuam funcionando (UDS) |
+| Relay disconnects | pi-extension reconnects with backoff; local agents keep talking to each other via the UDS broker |
+| Pi-B offline during cross-PC send | Sender gets `timeout` with `transport_error: offline` immediately. No offline queue at the relay |
+| No correctly signed blob lists Pi-A and Pi-B directly | Sender gets `denied` with `transport_error: not_authorized`; the check happens before presence |
+| Owner revokes Pi-A from the mesh | Pi-A detects it on the next mesh_versions poll, self-revokes, leaves gracefully |
+| Frequent Pi WS reconnects (NAT timeout) | Relay dedups peer_online emit (offline→online transition only); client dedups identical snapshots |
+| Relay crash | All cross-PC stops; local agents keep working (UDS) |
 
 ---
 
-## Roadmap arquitetural (público)
+## Architectural roadmap (public)
 
-Curto prazo:
-- Wave E2: `chmod 0o600` em `peers.json` + atomic write
-- Wave E3: detecção de clone server-side (alerta quando 2 WS mesma Pi-pubkey de IPs diferentes)
+Short term:
+- Wave E2: `chmod 0o600` on `peers.json` + atomic write
+- Wave E3: server-side clone detection (alert when 2 WS share the same Pi-pubkey from different IPs)
 
-Médio prazo:
-- **Wrappers de harness** (`pi-tether claude`, `pi-tether opencode`): outros agentes coding plugam no broker UDS local via wrapper, ganham mesh sem reimplementar protocolo
-- E2E cifragem do payload (Curve25519 + ChaCha20-Poly1305 entre App ↔ Pi; opcional cross-PC)
+Medium term:
+- **Harness wrappers** (`pi-tether claude`, `pi-tether opencode`): other coding agents plug into the local UDS broker via a wrapper, get the mesh without reimplementing the protocol
+- E2E payload encryption (Curve25519 + ChaCha20-Poly1305 between App ↔ Pi; optionally cross-PC)
 
-Longo prazo:
-- PC-to-PC direto via WebRTC/QUIC (relay vira fallback)
-- HW-bound Pi-key opcional via Secure Enclave (Apple Silicon) / TPM (Linux/Windows)
+Long term:
+- Direct PC-to-PC via WebRTC/QUIC (relay becomes fallback)
+- Optional HW-bound Pi-key via Secure Enclave (Apple Silicon) / TPM (Linux/Windows)
 
 ---
 
-## Implementações de referência
+## Reference implementations
 
 - **Relay** (Rust, axum): [`relay/src/`](relay/src/)
 - **Pi-extension** (Node/TS): [`pi-extension/src/`](pi-extension/src/)
-- **App mobile** (Flutter): [`app/lib/`](app/lib/)
-- **Planos arquiteturais**: [`plan/`](plan/) (especialmente `plan/03-protocol.md`, `plan/23-owner-key-sync.md`, `plan/24-mesh-membership.md`, `plan/25-pc-mesh-bootstrap.md`)
+- **Mobile app** (Flutter): [`app/lib/`](app/lib/)
+- **Architecture plans**: [`plan/`](plan/) (especially `plan/03-protocol.md`, `plan/23-owner-key-sync.md`, `plan/24-mesh-membership.md`, `plan/25-pc-mesh-bootstrap.md`)
 
 ---
 
-## Reportar problemas de segurança
+## Reporting security issues
 
-[Definir canal] — por enquanto, abra issue marcando como `security` ou contate maintainers diretamente.
+[Define channel] — for now, open an issue tagged `security` or contact the maintainers directly.
