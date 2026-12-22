@@ -5,30 +5,35 @@ import 'dart:typed_data';
 
 import 'package:app/data/images/image_picker_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image_picker/image_picker.dart';
+
+/// Source bytes the fake pick hands back (read via XFile.readAsBytes).
+final Uint8List _sourceBytes = Uint8List.fromList(List.generate(64, (i) => i));
 
 class _FakeBackend implements ImagePickerBackend {
-  String? path = '/tmp/pic.jpg'; // null → user cancelled
+  /// null → user cancelled.
+  XFile? file = XFile.fromData(_sourceBytes, mimeType: 'image/jpeg');
   bool denied = false;
 
   /// Bytes returned per compress pass, in order. The last value repeats.
   List<int> sizes = [200 * 1024];
-  final List<({int side, int quality})> calls = [];
+  final List<({Uint8List bytes, int side, int quality})> calls = [];
   ImageSourceKind? pickedSource;
 
   @override
-  Future<String?> pick(ImageSourceKind source) async {
+  Future<XFile?> pick(ImageSourceKind source) async {
     pickedSource = source;
     if (denied) throw const ImagePermissionDeniedException();
-    return path;
+    return file;
   }
 
   @override
   Future<Uint8List> compress(
-    String path, {
+    Uint8List bytes, {
     required int maxSide,
     required int quality,
   }) async {
-    calls.add((side: maxSide, quality: quality));
+    calls.add((bytes: bytes, side: maxSide, quality: quality));
     final idx = calls.length - 1;
     final n = idx < sizes.length ? sizes[idx] : sizes.last;
     return Uint8List(n);
@@ -50,6 +55,14 @@ void main() {
     expect(backend.calls.first.quality, 80);
   });
 
+  test('compress receives the exact bytes read from the picked file', () async {
+    final backend = _FakeBackend()..sizes = [10 * 1024];
+    final svc = ImagePickerService(backend);
+
+    await svc.pickFromGallery();
+    expect(backend.calls.single.bytes, _sourceBytes);
+  });
+
   test('oversized result re-compresses with smaller side + quality', () async {
     final backend = _FakeBackend()
       // First two passes blow the 1.5MB ceiling, the third lands under.
@@ -59,6 +72,10 @@ void main() {
     final result = await svc.pickFromCamera();
     expect(result!.bytes.length, 300 * 1024);
     expect(backend.calls.length, 3);
+    // Every pass compresses the SAME source bytes.
+    for (final c in backend.calls) {
+      expect(c.bytes, _sourceBytes);
+    }
     // Side + quality shrink monotonically across passes.
     expect(backend.calls[1].side, lessThan(backend.calls[0].side));
     expect(backend.calls[1].quality, lessThan(backend.calls[0].quality));
@@ -66,7 +83,7 @@ void main() {
   });
 
   test('cancelled pick returns null and never compresses', () async {
-    final backend = _FakeBackend()..path = null;
+    final backend = _FakeBackend()..file = null;
     final svc = ImagePickerService(backend);
     expect(await svc.pickFromGallery(), isNull);
     expect(backend.calls, isEmpty);

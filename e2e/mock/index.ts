@@ -41,9 +41,24 @@ interface UiRequestRecord {
   answered: boolean;
 }
 
+/** Metadata for an image attached inline on a user_message. */
+interface ImageRecord {
+  mime: string;
+  dataLen: number;
+}
+
+/** Short echo of a sent user message (image specs assert ordering on this). */
+interface EchoMessage {
+  role: "user";
+  text: string;
+  images: ImageRecord[];
+}
+
 const state = {
   appPeer: null as string | null,
   received: [] as ReceivedRecord[],
+  images: [] as ImageRecord[],
+  messages: [] as EchoMessage[],
   pushes: [] as Record<string, unknown>[],
   approvals: [] as { tool_call_id: string; decision: string }[],
   uiRequests: [] as UiRequestRecord[],
@@ -214,6 +229,22 @@ function handleInner(peer: string, inner: Inner): void {
       const id = typeof inner.id === "string" ? inner.id : "";
       const text = typeof inner.text === "string" ? inner.text : "";
       state.lastUserId = id;
+      // Image-attach specs: record inline image metadata + a short echo.
+      const rawImages = Array.isArray(inner["images"]) ? inner["images"] : [];
+      const images: ImageRecord[] = [];
+      for (const raw of rawImages) {
+        if (raw === null || typeof raw !== "object") continue;
+        const img = raw as Record<string, unknown>;
+        const data = typeof img["data"] === "string" ? img["data"] : "";
+        images.push({
+          mime: typeof img["mime"] === "string" ? img["mime"] : "",
+          dataLen: Buffer.from(data, "base64").length,
+        });
+      }
+      if (images.length > 0) {
+        state.images.push(...images);
+        state.messages.push({ role: "user", text, images });
+      }
       // Source-of-truth echo (pi-extension/src/protocol/types.ts ServerMessage
       // `user_message`): the app renders sent messages from this echo.
       sendInner({ type: "user_message", id, text });
@@ -260,10 +291,10 @@ function handleInner(peer: string, inner: Inner): void {
         type: "models_list",
         in_reply_to: typeof inner.id === "string" ? inner.id : "",
         models: [
-          { id: "mock-one", name: "Mock One", provider: "mock", reasoning: true, context_window: 128_000, vision: false },
+          { id: "mock-one", name: "Mock One", provider: "mock", reasoning: true, context_window: 128_000, vision: true },
           { id: "mock-two", name: "Mock Two", provider: "mock", reasoning: false, context_window: 64_000, vision: false },
         ],
-        current: { id: "mock-one", name: "Mock One", provider: "mock", reasoning: true, context_window: 128_000, vision: false },
+        current: { id: "mock-one", name: "Mock One", provider: "mock", reasoning: true, context_window: 128_000, vision: true },
       });
       return;
     case "approve_tool": {
@@ -399,6 +430,8 @@ const server = http.createServer((req, res) => {
       appConnected: state.appPeer !== null,
       appPeer: state.appPeer,
       received: state.received,
+      images: state.images,
+      messages: state.messages,
       pushes: state.pushes,
       approvals: state.approvals,
       uiRequests: state.uiRequests,
@@ -420,6 +453,8 @@ const server = http.createServer((req, res) => {
     // app has even booted.
     state.appPeer = null;
     state.received = [];
+    state.images = [];
+    state.messages = [];
     state.pushes = [];
     state.approvals = [];
     state.uiRequests = [];
