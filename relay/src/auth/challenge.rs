@@ -44,6 +44,7 @@ pub enum AuthError {
 
 /// Generates a fresh 32-byte random nonce. Returns (raw bytes, base64 string).
 pub fn gen_nonce() -> ([u8; 32], String) {
+    // CodeQL false positive: thread_rng() is a CSPRNG, the nonce is random per call.
     let mut nonce = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut nonce);
     let b64 = B64.encode(nonce);

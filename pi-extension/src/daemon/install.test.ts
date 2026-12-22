@@ -152,8 +152,8 @@ describe("renderTemplate", () => {
     // No unsubstituted {HOME} anywhere.
     expect(out.match(/\{HOME\}/g)).toBeNull();
     // And the value appears more than once (logs + EnvironmentVariables).
-    const matches = out.match(new RegExp(vars.home.replace(/[/.]/g, "\\$&"), "g"));
-    expect(matches && matches.length > 1).toBe(true);
+    const occurrences = out.split(vars.home).length - 1;
+    expect(occurrences > 1).toBe(true);
   });
 
   test("substitutes {VBS} in the task-scheduler template, action calls wscript", () => {

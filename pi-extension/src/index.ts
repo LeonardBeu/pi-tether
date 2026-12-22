@@ -358,12 +358,20 @@ function _imageExtension(mime: string): string | undefined {
 }
 
 function _safeFilenameToken(value: string): string {
-  return value
-    .trim()
-    .replace(/[^A-Za-z0-9._-]+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    || "message";
+  // Single linear pass: dashes (valid or from invalid chars) collapse into runs of one.
+  let out = "";
+  for (const ch of value) {
+    if (/[A-Za-z0-9._]/.test(ch)) {
+      out += ch;
+    } else if (out.length === 0 || out[out.length - 1] !== "-") {
+      out += "-";
+    }
+  }
+  let start = 0;
+  let end = out.length;
+  while (start < end && out[start] === "-") start++;
+  while (end > start && out[end - 1] === "-") end--;
+  return out.slice(start, end) || "message";
 }
 
 function _safePreviewPath(dir: string, messageId: string, index: number): string {
