@@ -1,8 +1,8 @@
 # Release Android do app Pi Tether (app/).
 #
 # Trigger: tag `app-v<versão>` (a versão DEVE bater com app/pubspec.yaml).
-# Produz: GitHub Release com `PiTether.apk` assinado (keystore release) +
-# SHA256SUMS. Sem lojas — distribuição direta do APK.
+# Produz: GitHub Release com `PiTether.apk` assinado (keystore release), o zip
+# PWA web, SHA256SUMS e latest.json. Sem lojas — distribuição direta.
 #
 # Guarda anti-debug: o Gradle do app cai silenciosamente pras debug keys se o
 # key.properties faltar, então o job compara o fingerprint do certificado do
@@ -221,36 +221,4 @@ jobs:
             echo "## Pi Tether PWA — zip publicado"
             echo ""
             echo "Release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Cria (ou atualiza) a GitHub Release
-        run: |
-          VERSION="${{ steps.v.outputs.version }}"
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" out/PiTether.apk out/SHA256SUMS out/latest.json --clobber
-          else
-            NOTES_FILE=$(mktemp)
-            {
-              echo "APK Android assinado — instalação direta. Conferir integridade com o SHA256SUMS."
-              echo ""
-              echo "---"
-              echo "**Publicação no site (gate manual):** baixe o \`latest.json\` desta release e coloque em \`/Users/flutterando/app/data/\` no host do rp-s3 — só então o site e o aviso in-app passam a ofertar esta versão."
-            } > "$NOTES_FILE"
-            gh release create "$RELEASE_TAG" out/PiTether.apk out/SHA256SUMS out/latest.json \
-              --title "Pi Tether (app) ${VERSION}" \
-              --notes-file "$NOTES_FILE" \
-              --latest=false
-          fi
-
-      - name: Resumo
-        run: |
-          {
-            echo "## Pi Tether app ${{ steps.v.outputs.version }} — APK publicado"
-            echo ""
-            echo "Release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
-            echo ""
-            echo "Asset: \`PiTether.apk\` (assinado com o keystore release, verificado no job)."
-            echo ""
-            echo "**Próximo passo (manual):** baixar o \`latest.json\` da release e"
-            echo "colocar no rp-s3 (\`/Users/flutterando/app/data/\`) pra ir ao ar no site e no aviso in-app."
           } >> "$GITHUB_STEP_SUMMARY"
