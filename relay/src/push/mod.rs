@@ -137,6 +137,23 @@ pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
     })
 }
 
+/// True when a send error means the subscription is dead: HTTP 404/410 from
+/// the push service. Everything else — 403 (VAPID/auth), 5xx, transport —
+/// keeps the stored row. Matches the `push service returned <status>: ...`
+/// error shape from `sender::WebPushSender::send`.
+fn is_dead_subscription(err: &str) -> bool {
+    let code = err
+        .strip_prefix("push service returned ")
+        .and_then(|rest| {
+            rest.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u16>()
+                .ok()
+        });
+    matches!(code, Some(404) | Some(410))
+}
+
 /// Spawns the notification send off the routing hot path: looks up the
 /// destination peer's subscriptions inside the task (no mutex held across
 /// the network) and sends to each.
@@ -162,9 +179,26 @@ pub fn spawn_notify(
             let sender = sender.clone();
             let sub = sub.clone();
             let json = json.clone();
+            let store = store.clone();
             tokio::spawn(async move {
                 if let Err(e) = sender.send(&sub, &json).await {
-                    tracing::warn!(endpoint = %sub.endpoint, "push send failed: {e}");
+                    if is_dead_subscription(&e) {
+                        // 404/410: the push service says this subscription is
+                        // gone — drop the stored row so we stop trying (R4).
+                        match store.remove_subscription(&sub.endpoint) {
+                            Ok(true) => tracing::info!(
+                                endpoint = %sub.endpoint,
+                                "push: removed dead subscription ({e})"
+                            ),
+                            Ok(false) => {}
+                            Err(re) => tracing::warn!(
+                                endpoint = %sub.endpoint,
+                                "push: failed to remove dead subscription: {re}"
+                            ),
+                        }
+                    } else {
+                        tracing::warn!(endpoint = %sub.endpoint, "push send failed: {e}");
+                    }
                 }
             });
         }
@@ -291,5 +325,26 @@ mod tests {
         let p = notify(serde_json::json!({"type": "brand_new_thing"}));
         assert_eq!(p.body, DEFAULT_BODY);
         assert_eq!(p.tag, "peer:p1:brand_new_thing");
+    }
+
+    /// 404/410 → delete the stored row; 403 (and everything else) keeps it.
+    #[test]
+    fn dead_subscription_maps_404_410_only() {
+        assert!(is_dead_subscription(
+            "push service returned 404 Not Found: gone"
+        ));
+        assert!(is_dead_subscription(
+            "push service returned 410 Gone: expired"
+        ));
+        assert!(!is_dead_subscription(
+            "push service returned 403 Forbidden: BadJwtToken"
+        ));
+        assert!(!is_dead_subscription(
+            "push service returned 500 Internal Server Error: boom"
+        ));
+        assert!(!is_dead_subscription("web-push send: connection refused"));
+        assert!(!is_dead_subscription(
+            "invalid endpoint: relative URL without a base"
+        ));
     }
 }

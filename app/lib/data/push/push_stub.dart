@@ -11,6 +11,9 @@ class PushNotificationsStub implements PushNotifications {
   PushState get state => PushState.unsupported;
 
   @override
+  String? get lastError => null;
+
+  @override
   Future<void> enable() async {}
 
   @override

@@ -24,8 +24,8 @@ void exposePushHook() {
       (([JSAny? _]) => pushNotifications.state.name.toJS).toJS);
   // Debug aid for the e2e harness: surface the last failure reason.
   hook.setProperty('lastError'.toJS, (([JSAny? _]) {
-    final Object? err = (pushNotifications as dynamic).lastError;
-    return err == null ? null : (err as String).toJS;
+    final String? err = pushNotifications.lastError;
+    return err == null ? null : err.toJS;
   }).toJS);
   _window.setProperty('piTetherPush'.toJS, hook);
 }

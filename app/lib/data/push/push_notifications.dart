@@ -14,6 +14,10 @@ abstract class PushNotifications {
   /// Current state for the UI + JS hook.
   PushState get state;
 
+  /// Last failure reason (surfaced by the settings tile + JS hook). Null
+  /// after a successful enable/disable; always null on non-web builds.
+  String? get lastError;
+
   /// Subscribe: ask notification permission, fetch the VAPID key from
   /// the relay, register a PushSubscription, PUT /push/subscribe, and
   /// remember the endpoint so the next launch re-subscribes.

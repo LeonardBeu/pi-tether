@@ -56,7 +56,7 @@ class SettingsPage extends StatelessWidget {
           const _DisplaySection(),
           if (kIsWeb) ...[
             Divider(color: colors.border, height: 1),
-            const _NotificationsSection(),
+            const NotificationsSection(),
           ],
           Divider(color: colors.border, height: 1),
           const _SectionHeader('Pairings'),
@@ -356,24 +356,29 @@ class _DisplaySection extends StatelessWidget {
 
 /// Web-only: push-notification toggle. Reads/writes the [PushNotifications]
 /// singleton; a failed enable/disable leaves the tile on its old state
-/// (the service logs internally, never throws).
-class _NotificationsSection extends StatefulWidget {
-  const _NotificationsSection();
+/// (the service logs internally, never throws) and the tile surfaces the
+/// failure reason. [notifications] is an injection seam for widget tests.
+class NotificationsSection extends StatefulWidget {
+  const NotificationsSection({this.notifications});
+
+  final PushNotifications? notifications;
 
   @override
-  State<_NotificationsSection> createState() => _NotificationsSectionState();
+  State<NotificationsSection> createState() => _NotificationsSectionState();
 }
 
-class _NotificationsSectionState extends State<_NotificationsSection> {
+class _NotificationsSectionState extends State<NotificationsSection> {
   bool _busy = false;
+
+  PushNotifications get _push => widget.notifications ?? pushNotifications;
 
   Future<void> _onChanged(bool enabled) async {
     setState(() => _busy = true);
     try {
       if (enabled) {
-        await pushNotifications.enable();
+        await _push.enable();
       } else {
-        await pushNotifications.disable();
+        await _push.disable();
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -383,10 +388,26 @@ class _NotificationsSectionState extends State<_NotificationsSection> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final state = pushNotifications.state;
+    final state = _push.state;
+    final lastError = _push.lastError;
     final enabled = state == PushState.subscribed;
     final blocked = state == PushState.unsupported ||
         state == PushState.denied;
+    // Non-subscribed states get their hint copy; a failure reason from a
+    // failed enable/restore replaces the generic hint (R3 — invisible
+    // failures used to just flip the tile back).
+    String subtitle;
+    if (state == PushState.denied) {
+      subtitle =
+          'Blocked in browser settings — allow notifications for this site first.';
+    } else if (state == PushState.unsupported) {
+      subtitle = 'This browser does not support web push notifications.';
+    } else if (lastError != null) {
+      subtitle = lastError;
+    } else {
+      subtitle =
+          'Show a notification when a peer sends you a message while the app is closed.';
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -399,11 +420,11 @@ class _NotificationsSectionState extends State<_NotificationsSection> {
             style: context.typo.sansBody.copyWith(color: colors.text),
           ),
           subtitle: Text(
-            state == PushState.denied
-                ? 'Blocked in browser settings — allow notifications for this site first.'
-                : 'Show a notification when a peer sends you a message while the app is closed.',
+            subtitle,
             style: context.typo.sansBody.copyWith(
-              color: colors.muted,
+              color: lastError != null && !enabled
+                  ? colors.error
+                  : colors.muted,
               fontSize: 12,
             ),
           ),

@@ -20,3 +20,5 @@ Fix: 404/410 → store.remove_subscription; client deleteSubscribe when local su
 - R5: push suppressed while ANY live relay WS (zombie tab) — needs relay-log grep to confirm.
 
 Diagnostics: remote-inspect PWA (Mac+Safari DevTools): Notification.permission, display-mode, getSubscription()?.endpoint (https://web.push.apple.com/… = alive); `window.piTetherPush.state()/lastError()`; relay: `SELECT * FROM push_subscriptions` in mesh.db, grep logs for `push send failed` (403=R1, 410=R4, nothing=client row missing).
+
+Deployment: relay needs `PITETHER_VAPID_SUB` (default `mailto:admin@pi-tether.invalid`) — Apple requires a valid, non-localhost `sub` in the VAPID JWT; see relay/README.md env table.
