@@ -69,7 +69,6 @@ async fn health_survives_web_config() {
 }
 
 async fn ws_upgrade(port: u16, origin: Option<&str>) -> Result<(), String> {
-    use futures_util::SinkExt;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
     let mut req = format!("ws://127.0.0.1:{port}/").into_client_request().unwrap();
