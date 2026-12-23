@@ -1,239 +1,240 @@
-# Plano 05 — MVP features (chat + approval + reconexão)
+# Plan 05 — MVP features (chat + approval + reconnection)
 
-Objetivo: tornar o app realmente útil. Depois do plano 04, temos canal
-cifrado funcionando — mas não há chat UI, approval cards, indicador de
-streaming, reconexão automática nem bridge entre o canal Noise e o
-`AgentSession` do Pi SDK. Plano 05 fecha o MVP funcional.
+Goal: make the app actually useful. After plan 04, we have a working
+encrypted channel — but there is no chat UI, approval cards, streaming
+indicator, automatic reconnection, or bridge between the Noise channel
+and the `AgentSession` of the Pi SDK. Plan 05 closes the functional MVP.
 
-Resultado esperado ao final: usuário pareia → vê o chat → digita → vê
-resposta streamar → aprova tool calls inline → fecha o app e ao reabrir
-reconecta sem novo QR. Se Pi fechar, app mostra offline em <5s.
+Expected outcome at the end: user pairs → sees the chat → types → sees
+the response stream → approves tool calls inline → closes the app and
+on reopening reconnects without a new QR. If the Pi closes, the app
+shows offline in <5s.
 
-**Este plano não cobre**: push notifications (parking, v2), revoke
-remoto (só local), multi-pareamento UX rica (lista plana é suficiente),
-TLS real (plan 06), deploy do relay (plan 06).
+**This plan does not cover**: push notifications (parking, v2), remote
+revoke (local only), rich multi-pairing UX (a flat list is enough),
+real TLS (plan 06), relay deploy (plan 06).
 
 ---
 
-## Contexto
+## Context
 
-Estado dos subprojetos após plano 04:
+State of the subprojects after plan 04:
 
-- **app/lib/pairing/**: Noise XX SHA-256 sobre `cryptography`,
-  `flutter_secure_storage`, scanner QR, tela de safety number.
-  `handshake.dart#performHandshake` retorna `NoiseSession` (send/recv
-  CipherStates) e persiste `PeerRecord`.
+- **app/lib/pairing/**: Noise XX SHA-256 over `cryptography`,
+  `flutter_secure_storage`, QR scanner, safety number screen.
+  `handshake.dart#performHandshake` returns `NoiseSession` (send/recv
+  CipherStates) and persists `PeerRecord`.
 - **app/lib/protocol/**: sealed classes `ClientMessage` (4) +
-  `ServerMessage` (7) + codec JSONL. Sem dependência de WS ainda.
-- **pi-extension/src/pairing/**: gera QR, responde Noise XX, persiste
-  peer no Keychain do Mac. Emite `runHandshakeResponder` que devolve
-  CipherStates simétricos.
-- **pi-extension/src/protocol/**: discriminated unions TS + codec
+  `ServerMessage` (7) + JSONL codec. No WS dependency yet.
+- **pi-extension/src/pairing/**: generates QR, answers Noise XX, persists
+  peer in the Mac Keychain. Emits `runHandshakeResponder` which returns
+  symmetric CipherStates.
+- **pi-extension/src/protocol/**: TS discriminated unions + codec
   (encode/decode + DecodeError + SERVER_TYPES guard).
 - **pi-extension/package.json**: `@mariozechner/pi-coding-agent@0.73.1`
-  já é dep — é o SDK que dá `AgentSession`.
+  is already a dep — it's the SDK that provides `AgentSession`.
 - **relay/src/{auth,protocol}/**: Ed25519 challenge-response + parsing
-  do outer envelope `{peer, ct}`. Já faz roteamento básico (foi feito no
-  plano 01).
+  of the outer envelope `{peer, ct}`. Already does basic routing (done in
+  plan 01).
 
-O que ainda não existe e plano 05 precisa entregar:
+What does not exist yet and plan 05 must deliver:
 
-1. **WebSocket transport real** no app (até aqui só in-memory test)
-2. **Bridge `AgentSession` ↔ canal Noise** no pi-extension (consumir
-   user_message, emitir agent_chunk/done, trap tool calls)
-3. **Chat UI** no app (lista de mensagens + input + indicador streaming)
-4. **Approval cards inline** no app (diff/comando + allow/deny inline)
-5. **Botão cancel** durante streaming
-6. **Reconexão automática** no app (lê PeerRecord, refaz Noise XX)
-7. **Estado offline** (banner + retry exponential)
-8. **Settings screen** (ver pareamento atual, safety, revoke local)
+1. **Real WebSocket transport** in the app (so far only in-memory test)
+2. **`AgentSession` ↔ Noise channel bridge** in pi-extension (consume
+   user_message, emit agent_chunk/done, trap tool calls)
+3. **Chat UI** in the app (message list + input + streaming indicator)
+4. **Inline approval cards** in the app (diff/command + inline allow/deny)
+5. **Cancel button** during streaming
+6. **Automatic reconnection** in the app (reads PeerRecord, redoes Noise XX)
+7. **Offline state** (banner + exponential retry)
+8. **Settings screen** (see current pairing, safety, local revoke)
 
-Wave 2 do plano 04 (roundtrip integrado) está em parking — pode ser
-fechada como parte deste plano, já que o chat funcionando é o teste
-roundtrip por excelência.
+Wave 2 of plan 04 (integrated roundtrip) is in parking — it can be
+closed as part of this plan, since a working chat is the roundtrip
+test par excellence.
 
 ---
 
-## Decisões fixadas (do `00-decisions.md`, ainda válidas)
+## Fixed decisions (from `00-decisions.md`, still valid)
 
-| Decisão | Valor |
+| Decision | Value |
 |---|---|
-| 1 pareamento = 1 sessão | Não há lista multi-sessão, switch_session ou histórico |
-| Hierarquia plana: Pareamento ↔ Sessão (1:1) | UI navega direto do pair pro chat daquela sessão |
-| Auto-approve read-only | `Read`, `Glob`, `Grep` rodam sem prompt |
-| Approval obrigatório | `Bash`, `Edit`, `Write` sempre param |
-| Timeout default 60s | `on_timeout=abort` — se user não respondeu, não executa |
-| Sem push notification | Reconexão = on-demand quando user abre app |
-| Sem revoke remoto | Cada lado limpa seu Keychain; outro lado falha no próximo reconnect |
-| Heartbeat | Qualquer lado envia `ping` após 25s de idle |
+| 1 pairing = 1 session | No multi-session list, switch_session or history |
+| Flat hierarchy: Pairing ↔ Session (1:1) | UI navigates directly from pair to the chat of that session |
+| Auto-approve read-only | `Read`, `Glob`, `Grep` run without prompt |
+| Mandatory approval | `Bash`, `Edit`, `Write` always stop |
+| Default timeout 60s | `on_timeout=abort` — if user didn't answer, don't execute |
+| No push notification | Reconnection = on-demand when user opens app |
+| No remote revoke | Each side clears its Keychain; the other side fails on the next reconnect |
+| Heartbeat | Either side sends `ping` after 25s idle |
 
 ---
 
-## Decisões fechadas (2026-05-18)
+## Decisions closed (2026-05-18)
 
-**Q1 — state management Flutter**: ViewModel custom já estabelecido no
-app. Stack: `ViewModel<T>` extends `ChangeNotifier` com single field
-imutável e `emit()` (ver `app/lib/ui/core/viewmodel/viewmodel.dart`) +
-`provider` + `auto_injector` (`CustomInjector` em
-`app/lib/config/utils/injector.dart`). Convenção: sealed states em
-`ui/<feature>/states/`, registro via `_injector.addViewModel<T>(T.new)`
-em `setupDependencies`, wire no router com `ViewmodelProvider<T>()`.
-**Não trocar essa stack.** Os CLAUDE.md das camadas já documentam.
+**Q1 — Flutter state management**: custom ViewModel already established in
+the app. Stack: `ViewModel<T>` extends `ChangeNotifier` with a single
+immutable field and `emit()` (see `app/lib/ui/core/viewmodel/viewmodel.dart`) +
+`provider` + `auto_injector` (`CustomInjector` in
+`app/lib/config/utils/injector.dart`). Convention: sealed states in
+`ui/<feature>/states/`, registration via `_injector.addViewModel<T>(T.new)`
+in `setupDependencies`, wire in the router with `ViewmodelProvider<T>()`.
+**Do not switch this stack.** The CLAUDE.md of the layers already document it.
 
-**Q2 — granularidade streaming**: buffer 16ms (1 frame). Coalesce
-chunks por frame de vídeo, sem flicker e sem latência perceptível.
+**Q2 — streaming granularity**: 16ms buffer (1 frame). Coalesce
+chunks per video frame, without flicker and without perceptible latency.
 
-**Q3 — comportamento offline**: bloquear input (TextField + botão
-desabilitados). Banner explica o motivo. Evita fila stale.
+**Q3 — offline behavior**: block input (TextField + button
+disabled). Banner explains the reason. Avoids stale queue.
 
-**Q4 — revoke local no settings**: incluir. Botão "Esquecer pareamento"
-+ confirmação → limpa Keychain → navega pra QR scanner. ~20 LOC.
+**Q4 — local revoke in settings**: include. "Forget pairing" button
++ confirmation → clears Keychain → navigates to QR scanner. ~20 LOC.
 
-**Q5 — virtualização do chat**: `ListView.builder` direto, sem
-preocupação até 500 mensagens. Tunar quando dor aparecer (provavelmente
-nunca pro MVP).
+**Q5 — chat virtualization**: `ListView.builder` directly, no
+worry until 500 messages. Tune when pain appears (probably
+never for the MVP).
 
 ---
 
-## Referência de design
+## Design reference
 
-`app/wareframe/` contém os mockups originais (HTML + JSX) e
-`FLUTTER_GUIDE.md` (1452 linhas) — guia de tradução pra Flutter com
-design tokens, TextStyle presets, componentes. **Agente App deve
-consultar antes de implementar UI.**
+`app/wareframe/` contains the original mockups (HTML + JSX) and
+`FLUTTER_GUIDE.md` (1452 lines) — translation guide to Flutter with
+design tokens, TextStyle presets, components. **App agent must
+consult it before implementing UI.**
 
-⚠️ **Reconciliar com decisão 1:1**: o mockup tem 3 telas — `ScreenPair`,
-`ScreenSessions`, `ScreenChat`. A `ScreenSessions` foi desenhada para o
-modelo C (multi-sessão) revertido. No MVP atual ela se torna
-desnecessária; o que aproveita é o card de "pareamento atual" pra a
-`SettingsPage` (passo 8). O fluxo é: `ScreenPair` → `ScreenChat`
-→ (drawer) `SettingsPage` (com elementos visuais do que era
+⚠️ **Reconcile with the 1:1 decision**: the mockup has 3 screens — `ScreenPair`,
+`ScreenSessions`, `ScreenChat`. `ScreenSessions` was drawn for the
+reverted model C (multi-session). In the current MVP it becomes
+unnecessary; what we keep is the "current pairing" card for the
+`SettingsPage` (step 8). The flow is: `ScreenPair` → `ScreenChat`
+→ (drawer) `SettingsPage` (with visual elements from what was
 `ScreenSessions`).
 
 ---
 
-## Estrutura final esperada após este plano
+## Expected final structure after this plan
 
 ```
 remote_pi/
 ├── .orchestration/
 │   ├── contracts/
-│   │   └── (sem mudanças — protocol.md e pairing.md já cobrem)
+│   │   └── (no changes — protocol.md and pairing.md already cover)
 │   └── results/
 │       └── 05-NN-<task>.md
 ├── app/
 │   └── lib/
 │       ├── data/
 │       │   ├── transport/
-│       │   │   ├── ws_transport.dart      ← passo 1 (WebSocket real)
-│       │   │   └── peer_channel.dart      ← passo 1 (Noise + protocolo)
+│       │   │   ├── ws_transport.dart      ← step 1 (real WebSocket)
+│       │   │   └── peer_channel.dart      ← step 1 (Noise + protocol)
 │       │   └── repositories/
-│       │       └── session_repository.dart ← passo 4 (state observable)
+│       │       └── session_repository.dart ← step 4 (observable state)
 │       ├── domain/
-│       │   └── session_state.dart          ← passo 4 (modelo)
+│       │   └── session_state.dart          ← step 4 (model)
 │       ├── ui/
 │       │   ├── chat/
-│       │   │   ├── chat_page.dart          ← passo 5 (tela principal)
-│       │   │   ├── message_bubble.dart     ← passo 5
-│       │   │   ├── streaming_bubble.dart   ← passo 5 (com buffer 16ms)
-│       │   │   ├── tool_request_card.dart  ← passo 6 (approval inline)
-│       │   │   └── input_bar.dart          ← passo 5 (+ cancel button)
-│       │   ├── offline_banner.dart         ← passo 7
+│       │   │   ├── chat_page.dart          ← step 5 (main screen)
+│       │   │   ├── message_bubble.dart     ← step 5
+│       │   │   ├── streaming_bubble.dart   ← step 5 (with 16ms buffer)
+│       │   │   ├── tool_request_card.dart  ← step 6 (inline approval)
+│       │   │   └── input_bar.dart          ← step 5 (+ cancel button)
+│       │   ├── offline_banner.dart         ← step 7
 │       │   └── settings/
-│       │       └── settings_page.dart      ← passo 8
+│       │       └── settings_page.dart      ← step 8
 │       └── routing/
-│           └── app_router.dart             ← passo 9 (pairing → chat → settings)
+│           └── app_router.dart             ← step 9 (pairing → chat → settings)
 ├── pi-extension/
 │   └── src/
 │       └── session/
-│           ├── agent_bridge.ts             ← passo 2 (AgentSession ↔ canal)
-│           ├── tool_gate.ts                ← passo 2 (auto-approve vs ask)
-│           └── agent_bridge.test.ts        ← passo 2
+│           ├── agent_bridge.ts             ← step 2 (AgentSession ↔ channel)
+│           ├── tool_gate.ts                ← step 2 (auto-approve vs ask)
+│           └── agent_bridge.test.ts        ← step 2
 └── relay/
-    └── (sem mudanças — roteamento já funciona)
+    └── (no changes — routing already works)
 ```
 
 ---
 
-## Passo 1 — `app`: WebSocket transport + canal Noise integrado
+## Step 1 — `app`: WebSocket transport + integrated Noise channel
 
-**Função**: substituir o `_MemTransport` dos testes do plano 04 por
-WebSocket real conectado ao relay. Envolver tudo em `PeerChannel` que
-recebe/envia `ClientMessage`/`ServerMessage` (do `protocol/`) através do
-canal Noise estabelecido.
+**Purpose**: replace the `_MemTransport` from plan 04's tests with
+a real WebSocket connected to the relay. Wrap everything in `PeerChannel` which
+sends/receives `ClientMessage`/`ServerMessage` (from `protocol/`) through the
+established Noise channel.
 
-**Arquivos**:
+**Files**:
 - `lib/data/transport/ws_transport.dart` — `NoiseTransport` over WS
-- `lib/data/transport/peer_channel.dart` — encode/decode + criptografia
+- `lib/data/transport/peer_channel.dart` — encode/decode + encryption
 
-**Comportamento**:
+**Behavior**:
 - `PeerChannel.send(ClientMessage)` → JSON → `ClientCipherState.encrypt`
   → base64 → JSONL outer `{peer, ct}` → WS send
 - WS receive → JSONL outer → base64 decode →
   `ServerCipherState.decrypt` → JSON → `ServerMessage.fromJson` → stream
-- Falhas de decode → emit `error` evento; não derruba o canal
+- Decode failures → emit `error` event; don't crash the channel
 
-**Dependências novas** (`pubspec.yaml`):
-- `web_socket_channel` — WebSocket cross-platform
+**New dependencies** (`pubspec.yaml`):
+- `web_socket_channel` — cross-platform WebSocket
 
-**Critério de aceite**:
-- `flutter test test/transport/` passa contra um `web_socket_channel`
+**Acceptance criterion**:
+- `flutter test test/transport/` passes against a `web_socket_channel`
   mock
-- Roundtrip in-memory: `PeerChannel` initiator + responder trocam
-  `user_message` ↔ `agent_chunk` corretamente
+- In-memory roundtrip: `PeerChannel` initiator + responder exchange
+  `user_message` ↔ `agent_chunk` correctly
 
 ---
 
-## Passo 2 — `pi-extension`: bridge `AgentSession` ↔ canal Noise
+## Step 2 — `pi-extension`: `AgentSession` ↔ Noise channel bridge
 
-**Função**: consumir mensagens cifradas vindas do canal, traduzir para
-chamadas no `AgentSession` do Pi SDK, e emitir respostas de volta.
+**Purpose**: consume encrypted messages coming from the channel, translate them into
+calls on the Pi SDK's `AgentSession`, and emit responses back.
 
-**Arquivos**:
-- `src/session/agent_bridge.ts` — orquestração principal
-- `src/session/tool_gate.ts` — decide auto-approve vs ask
+**Files**:
+- `src/session/agent_bridge.ts` — main orchestration
+- `src/session/tool_gate.ts` — decides auto-approve vs ask
 - `src/session/agent_bridge.test.ts` — mock `AgentSession`
 
-**Fluxo**:
-1. Canal recebe `user_message` → `AgentSession.send(text)`
-2. `AgentSession` emite stream de eventos → para cada:
-   - `text_delta` → emite `agent_chunk{in_reply_to, delta}`
-   - `tool_call` (Bash/Edit/Write) → emite `tool_request{tool_call_id,
-     tool, args}`; aguarda `approve_tool` com timeout 60s; se allow,
-     executa via SDK; se deny, aborta turn
-   - `tool_call` (Read/Glob/Grep) → executa direto sem ask; emite
-     `tool_result` quando terminar
-   - `done` → emite `agent_done{in_reply_to, usage?}`
-3. Canal recebe `cancel{target_id}` → `AgentSession.abort(target_id)`;
-   emite `cancelled{target_id}`
-4. Canal recebe `ping{id}` → emite `pong{in_reply_to: id}`
+**Flow**:
+1. Channel receives `user_message` → `AgentSession.send(text)`
+2. `AgentSession` emits an event stream → for each:
+   - `text_delta` → emits `agent_chunk{in_reply_to, delta}`
+   - `tool_call` (Bash/Edit/Write) → emits `tool_request{tool_call_id,
+     tool, args}`; waits for `approve_tool` with 60s timeout; if allow,
+     executes via SDK; if deny, aborts turn
+   - `tool_call` (Read/Glob/Grep) → executes directly without ask; emits
+     `tool_result` when done
+   - `done` → emits `agent_done{in_reply_to, usage?}`
+3. Channel receives `cancel{target_id}` → `AgentSession.abort(target_id)`;
+   emits `cancelled{target_id}`
+4. Channel receives `ping{id}` → emits `pong{in_reply_to: id}`
 
-**Auto-approve** (em `tool_gate.ts`):
-- whitelist hardcoded: `["Read", "Glob", "Grep"]` → não emite request
-- todos os outros → emite request, aguarda
+**Auto-approve** (in `tool_gate.ts`):
+- hardcoded whitelist: `["Read", "Glob", "Grep"]` → does not emit request
+- all others → emits request, waits
 
-**Critério de aceite**:
-- Test com `AgentSession` mock: ciclo completo `user_message` → 3
+**Acceptance criterion**:
+- Test with mocked `AgentSession`: full cycle `user_message` → 3
   chunks → `agent_done`
-- Test approval: `Bash` cmd → `tool_request` emitido → após
-  `approve_tool deny`, turn aborta sem rodar comando
-- Test auto-approve: `Read` cmd → direto pra `tool_result` sem
+- Approval test: `Bash` cmd → `tool_request` emitted → after
+  `approve_tool deny`, turn aborts without running the command
+- Auto-approve test: `Read` cmd → straight to `tool_result` without
   intermediate
 
 ---
 
-## Passo 3 — `app`: reconexão automática + estado offline
+## Step 3 — `app`: automatic reconnection + offline state
 
-**Função**: ao abrir o app, se existe `PeerRecord` no Keychain, conecta
-automaticamente. Detecta queda do canal e tenta reconectar com
+**Purpose**: when opening the app, if there's a `PeerRecord` in the Keychain, connect
+automatically. Detect channel drop and try to reconnect with
 exponential backoff.
 
-**Arquivos**:
-- `lib/data/transport/connection_manager.dart` — máquina de estados
+**Files**:
+- `lib/data/transport/connection_manager.dart` — state machine
   (connecting, online, offline, retrying) + backoff
 - `lib/ui/offline_banner.dart` — banner
 
-**Estados**:
+**States**:
 ```
 [no_peer] → (parear) → [connecting] → (handshake OK) → [online]
                               ↓                          ↓
@@ -244,30 +245,30 @@ exponential backoff.
 
 **Backoff**:
 - 1s → 2s → 5s → 10s → 30s (capped)
-- Reset ao chegar em `online`
+- Reset upon reaching `online`
 
-**Ping miss**: app envia ping a cada 25s; se 2 pings sem pong (~50s+),
-considera offline.
+**Ping miss**: app sends ping every 25s; if 2 pings without pong (~50s+),
+considers it offline.
 
-**Critério de aceite**:
-- Test: simular WS close → estado vai pra `retrying` → backoff incrementa
-- Test: simular handshake fail (fingerprint mismatch) → estado vai pra
-  `offline` permanente com erro distinto
-- Banner aparece em <100ms quando estado vira `offline` ou `retrying`
+**Acceptance criterion**:
+- Test: simulate WS close → state goes to `retrying` → backoff increments
+- Test: simulate handshake fail (fingerprint mismatch) → state goes to
+  permanent `offline` with a distinct error
+- Banner appears in <100ms when state becomes `offline` or `retrying`
 
 ---
 
-## Passo 4 — `app`: state management + session repository
+## Step 4 — `app`: state management + session repository
 
-**Função**: source of truth do estado da sessão (lista de mensagens,
-streaming atual, tool requests pendentes, estado de conexão).
+**Purpose**: source of truth for session state (message list,
+current streaming, pending tool requests, connection state).
 
-**Arquivos**:
-- `lib/domain/session_state.dart` — modelo imutável
-- `lib/data/repositories/session_repository.dart` — orquestra
-  `ConnectionManager` + `PeerChannel`, expõe stream/signal do estado
+**Files**:
+- `lib/domain/session_state.dart` — immutable model
+- `lib/data/repositories/session_repository.dart` — orchestrates
+  `ConnectionManager` + `PeerChannel`, exposes state stream/signal
 
-**Modelo** (`session_state.dart`):
+**Model** (`session_state.dart`):
 ```dart
 class SessionState {
   final ConnectionStatus connection;
@@ -283,227 +284,227 @@ class AssistantMsg extends ChatMessage { ... }
 class ToolEvent extends ChatMessage { ... }  // request + result colapsados
 ```
 
-**Critério de aceite**:
-- Decisão Q1 aplicada (Riverpod / signals_flutter / provider)
-- Test: enviar `user_message` → estado ganha `UserMsg` → stream de
-  `agent_chunk` → `streaming` cresce → `agent_done` → `streaming` vira
-  `AssistantMsg` e `streaming` zera
+**Acceptance criterion**:
+- Decision Q1 applied (Riverpod / signals_flutter / provider)
+- Test: send `user_message` → state gains `UserMsg` → stream of
+  `agent_chunk` → `streaming` grows → `agent_done` → `streaming` becomes
+  `AssistantMsg` and `streaming` resets
 
 ---
 
-## Passo 5 — `app`: tela de chat
+## Step 5 — `app`: chat screen
 
-**Função**: viewport com mensagens, input bar, indicador streaming.
+**Purpose**: viewport with messages, input bar, streaming indicator.
 
-**Arquivos**:
-- `lib/ui/chat/chat_page.dart` — Scaffold com lista + input
+**Files**:
+- `lib/ui/chat/chat_page.dart` — Scaffold with list + input
 - `lib/ui/chat/message_bubble.dart` — user/assistant bubbles
-- `lib/ui/chat/streaming_bubble.dart` — bolha que cresce em tempo real
-  (buffer 16ms — decidido em Q2)
+- `lib/ui/chat/streaming_bubble.dart` — bubble that grows in real time
+  (16ms buffer — decided in Q2)
 - `lib/ui/chat/input_bar.dart` — TextField + send/cancel button
 
-**Comportamento**:
-- `ListView.builder` reverse=true (mensagens novas no bottom, scroll
-  invertido — padrão chat)
-- Auto-scroll pra bottom quando chega chunk novo (mas pausa se user
-  scrollou pra cima)
-- Input desabilitado quando offline ou quando streaming ativo
-- Botão envia vira "cancel" durante streaming (dispara `cancel{target_id:
-  <id da user_message atual>}`)
+**Behavior**:
+- `ListView.builder` reverse=true (new messages at the bottom, inverted
+  scroll — chat standard)
+- Auto-scroll to bottom when a new chunk arrives (but pauses if user
+  scrolled up)
+- Input disabled when offline or when streaming is active
+- Send button turns into "cancel" during streaming (fires `cancel{target_id:
+  <id of the current user_message>}`)
 
-**Critério de aceite**:
-- Test widget: input → send → bubble user aparece → chunks → bubble
-  assistant cresce → done → bubble final
-- `flutter test integration_test/chat_test.dart` (mock channel) passa
-- Visual: rodar `flutter run` no simulador, conversa flui
-
----
-
-## Passo 6 — `app`: approval cards inline
-
-**Função**: quando chega `tool_request`, exibir um card inline (no fluxo
-da conversa) com diff/comando + botões allow/deny. Bloqueia visualmente
-mas não bloqueia o canal (outras mensagens continuam fluindo).
-
-**Arquivo**: `lib/ui/chat/tool_request_card.dart`
-
-**Conteúdo do card**:
-- Header: nome do tool (Bash, Edit, Write)
-- Body por tipo:
-  - `Bash`: comando em `<pre>` com font monospace
-  - `Edit`: file path + diff (red/green linhas)
-  - `Write`: file path + preview (primeiras N linhas)
-- Botões: `Approve` (verde) / `Deny` (vermelho)
-- Timeout visível: countdown 60s
-- Após decisão: card vira "approved"/"denied" + (se approved) result
-  abaixo
-
-**Critério de aceite**:
-- Test widget: receber `tool_request{tool:"Bash"}` → card aparece →
-  click "Deny" → `approve_tool{decision:"deny"}` despachado
-- Test timeout: card mostra 60s countdown; ao zerar, envia auto-deny e
-  card mostra "expired"
-- Card auto-approve não aparece pra `Read`/`Glob`/`Grep` (esses nem
-  chegam como `tool_request`)
+**Acceptance criterion**:
+- Widget test: input → send → user bubble appears → chunks → assistant
+  bubble grows → done → final bubble
+- `flutter test integration_test/chat_test.dart` (mock channel) passes
+- Visual: run `flutter run` on the simulator, conversation flows
 
 ---
 
-## Passo 7 — `app`: offline banner
+## Step 6 — `app`: inline approval cards
 
-**Função**: banner amarelo no topo quando estado é `retrying` ou
+**Purpose**: when a `tool_request` arrives, show an inline card (in the conversation
+flow) with diff/command + allow/deny buttons. Visually blocks
+but does not block the channel (other messages keep flowing).
+
+**File**: `lib/ui/chat/tool_request_card.dart`
+
+**Card content**:
+- Header: tool name (Bash, Edit, Write)
+- Body per type:
+  - `Bash`: command in `<pre>` with monospace font
+  - `Edit`: file path + diff (red/green lines)
+  - `Write`: file path + preview (first N lines)
+- Buttons: `Approve` (green) / `Deny` (red)
+- Visible timeout: 60s countdown
+- After decision: card becomes "approved"/"denied" + (if approved) result
+  below
+
+**Acceptance criterion**:
+- Widget test: receive `tool_request{tool:"Bash"}` → card appears →
+  click "Deny" → `approve_tool{decision:"deny"}` dispatched
+- Timeout test: card shows 60s countdown; when it hits zero, sends auto-deny and
+  card shows "expired"
+- Auto-approve card does not appear for `Read`/`Glob`/`Grep` (those never
+  arrive as `tool_request`)
+
+---
+
+## Step 7 — `app`: offline banner
+
+**Purpose**: yellow banner at the top when state is `retrying` or
 `offline`.
 
-**Arquivo**: `lib/ui/offline_banner.dart`
+**File**: `lib/ui/offline_banner.dart`
 
-**Conteúdo**:
-- `retrying`: "Conectando... próxima tentativa em Ns" + spinner
-- `offline` (handshake fail / fingerprint mismatch): "Offline. Peer
-  inválido." + botão "Re-parear"
-- `online`: banner colapsa (height 0)
+**Content**:
+- `retrying`: "Connecting... next attempt in Ns" + spinner
+- `offline` (handshake fail / fingerprint mismatch): "Offline. Invalid
+  peer." + "Re-pair" button
+- `online`: banner collapses (height 0)
 
-**Critério de aceite**:
-- Test widget: state → `retrying` → banner aparece com countdown; state
-  → `online` → banner some
-- Estado `offline` por fingerprint mismatch oferece "Re-parear" que
-  apaga PeerRecord e navega pra QR scanner
-
----
-
-## Passo 8 — `app`: settings screen
-
-**Função**: ver pareamento atual + safety number + botão revoke local.
-
-**Arquivo**: `lib/ui/settings/settings_page.dart`
-
-**Conteúdo**:
-- Card do peer atual: nome (rename inline), safety number (6 emojis),
-  `paired_at`, relay URL, peer pubkey (hex truncado)
-- Botão "Esquecer pareamento" (revoke local, Q4): confirma → limpa
-  Keychain → navega pra QR scanner
-- (futuro): toggle "always allow Bash" / lista de tools auto-approved
-  custom — não MVP
-
-**Critério de aceite**:
-- Test widget: revogar → Keychain limpo → ao restart app, vai pra QR
-  scanner (não auto-reconnect)
-- Rename inline: edita campo `name` no PeerRecord, persiste no Keychain
+**Acceptance criterion**:
+- Widget test: state → `retrying` → banner appears with countdown; state
+  → `online` → banner disappears
+- `offline` state from fingerprint mismatch offers "Re-pair" that
+  deletes PeerRecord and navigates to QR scanner
 
 ---
 
-## Passo 9 — `app`: routing
+## Step 8 — `app`: settings screen
 
-**Função**: definir transições entre telas baseado no estado.
+**Purpose**: see current pairing + safety number + local revoke button.
 
-**Arquivo**: `lib/routing/app_router.dart` (atualizar do que existe)
+**File**: `lib/ui/settings/settings_page.dart`
 
-**Fluxo**:
+**Content**:
+- Current peer card: name (inline rename), safety number (6 emojis),
+  `paired_at`, relay URL, peer pubkey (truncated hex)
+- "Forget pairing" button (local revoke, Q4): confirms → clears
+  Keychain → navigates to QR scanner
+- (future): toggle "always allow Bash" / list of custom auto-approved
+  tools — not MVP
+
+**Acceptance criterion**:
+- Widget test: revoke → Keychain cleared → on app restart, goes to QR
+  scanner (no auto-reconnect)
+- Inline rename: edits the `name` field in PeerRecord, persists in Keychain
+
+---
+
+## Step 9 — `app`: routing
+
+**Purpose**: define transitions between screens based on state.
+
+**File**: `lib/routing/app_router.dart` (update what exists)
+
+**Flow**:
 - `boot`:
-  - se há `PeerRecord` válido → conecta, vai pra `chat`
-  - se não → `qr_scanner`
+  - if there's a valid `PeerRecord` → connects, goes to `chat`
+  - if not → `qr_scanner`
 - `qr_scanner` → scan QR → handshake → safety number page → `chat`
-- `chat` → drawer/appbar abre `settings`
-- `settings` → "Esquecer pareamento" → `qr_scanner`
+- `chat` → drawer/appbar opens `settings`
+- `settings` → "Forget pairing" → `qr_scanner`
 
-**Critério de aceite**:
-- Test integration: cold start sem peer → QR scanner. Cold start com
-  peer válido → chat. Falha de fingerprint → tela de erro com "Re-parear"
+**Acceptance criterion**:
+- Integration test: cold start without peer → QR scanner. Cold start with
+  valid peer → chat. Fingerprint failure → error screen with "Re-pair"
 
 ---
 
-## Passo 10 — Roundtrip integrado (fecha Wave 2 do plano 04)
+## Step 10 — Integrated roundtrip (closes Wave 2 of plan 04)
 
-**Função**: validar que tudo funciona end-to-end com cripto real.
+**Purpose**: validate that everything works end-to-end with real crypto.
 
-**Cenário** (mesmo do passo 5 do plano 04, agora finalmente possível):
-1. Sobe relay local (`cargo run` no relay)
-2. Sobe pi-extension num Pi local (`pi --no-auto-quit` + `/remote-pi`)
-3. App em simulador iOS escaneia QR (ou deep link no test)
-4. Handshake fecha, safety number bate
-5. App envia `user_message`, Pi processa via `AgentSession`
-6. App vê `agent_chunk` streamar
-7. Tool call `Bash` aparece como approval card; app aprova
-8. Tool roda, `tool_result` chega, conversa continua
-9. Mata o Pi → app mostra offline em <5s
-10. Sobe Pi de novo (re-pareando) → reconnect automático (mesma sessão? ou nova?)
+**Scenario** (same as step 5 of plan 04, now finally possible):
+1. Start local relay (`cargo run` in the relay)
+2. Start pi-extension on a local Pi (`pi --no-auto-quit` + `/remote-pi`)
+3. App on an iOS simulator scans the QR (or deep link in the test)
+4. Handshake closes, safety number matches
+5. App sends `user_message`, Pi processes via `AgentSession`
+6. App sees `agent_chunk` streaming
+7. `Bash` tool call appears as an approval card; app approves
+8. Tool runs, `tool_result` arrives, conversation continues
+9. Kill the Pi → app shows offline in <5s
+10. Start Pi again (re-pairing) → automatic reconnect (same session? or new?)
 
-**Critério de aceite**:
-- Cenário acima roda
-- Wireshark/tcpdump no relay confirma que `ct` é opaco
-- Reiniciar app reconecta automaticamente sem novo pareamento
-- 2 Pi terminals na mesma pasta = 2 QRs distintos = 2 pareamentos
-  independentes (não interfere)
+**Acceptance criterion**:
+- The scenario above runs
+- Wireshark/tcpdump on the relay confirms `ct` is opaque
+- Restarting the app reconnects automatically without a new pairing
+- 2 Pi terminals in the same folder = 2 distinct QRs = 2 independent
+  pairings (no interference)
 
 ---
 
 ## Definition of Done
 
-- [x] Q1, Q2, Q3, Q4, Q5 fechados em conversa explícita (2026-05-18)
-- [x] `app/lib/data/transport/{ws_transport,peer_channel,connection_manager}.dart` implementados (passos 1, 3)
-- [x] `app/lib/data/repositories/session_repository.dart` + `domain/session_state.dart` (passo 4)
-- [x] `app/lib/ui/chat/{chat_page,widgets/message_bubble,widgets/streaming_bubble,widgets/tool_request_card,widgets/input_bar}.dart` (passos 5, 6)
-- [x] `app/lib/ui/chat/widgets/offline_banner.dart` + `app/lib/ui/settings/settings_page.dart` (passos 7, 8)
-- [x] `app/lib/routing/app_router.dart` atualizado (passo 9) — go_router + boot redirect
-- [x] `pi-extension/src/session/{agent_bridge,tool_gate,agent_bridge.test}.ts` (passo 2)
-- [x] Contrato `pairing.md` atualizado com campos `epk` + device-singleton Ed25519
-- [x] `flutter test` no app passa (76/76 após wiring final) — unit + widget
-- [x] `pnpm test` no pi-extension passa (36/36)
-- [x] Wiring final completo (App): `_productionConnectionFactory` real + PairingViewModel + PairingPage wired (zero `UnimplementedError`)
-- [x] Wiring runtime (Relay): `TcpListener::bind("0.0.0.0:3000")` + `tokio-tungstenite accept_async` + auth loop usando `auth/challenge.rs` + peer registry `HashMap<peer_id, Sender>` + roteamento por outer envelope + graceful shutdown
-- [x] Wiring runtime (pi-extension slash): `/remote-pi`, `/remote-pi list`, `/remote-pi revoke` registrados como slash commands via ExtensionFactory; event wiring usa `pi.on("tool_call"|"message_update"|"tool_execution_end"|"agent_end")` em vez do `beforeToolCall` (limitação do SDK documentada)
-- [x] Wiring runtime (pi-extension PeerChannel real): `src/transport/{relay_client,peer_channel}.ts` — WS auth Ed25519 + ChaCha20-Poly1305 IETF encrypt/decrypt + outer envelope + `runHandshakeResponder` plugado no cmdPair (stub removido)
-- [x] Default URL/porta alinhado nos 3 lados: `http://localhost:3000` (env `REMOTE_PI_RELAY` no app/extension, `REMOTEPI_RELAY_PORT` no relay)
-- [ ] Roundtrip do passo 10 passa em simulador (manual: precisa relay rodando + Pi local + device/simulador)
-- [ ] Banner offline aparece em <5s após Pi fechar (depende do roundtrip)
-- [ ] Reconnect automático funciona após app fechar e reabrir (depende do roundtrip)
-- [ ] Approval card para `Bash` aparece, `Read` é auto-approved sem UI (depende do roundtrip)
-- [ ] Safety number bate visualmente entre Pi terminal e app (depende do roundtrip)
-- [ ] Commit final por wave: `mvp: chat ui + approval + bridge + reconexão`
+- [x] Q1, Q2, Q3, Q4, Q5 closed in explicit conversation (2026-05-18)
+- [x] `app/lib/data/transport/{ws_transport,peer_channel,connection_manager}.dart` implemented (steps 1, 3)
+- [x] `app/lib/data/repositories/session_repository.dart` + `domain/session_state.dart` (step 4)
+- [x] `app/lib/ui/chat/{chat_page,widgets/message_bubble,widgets/streaming_bubble,widgets/tool_request_card,widgets/input_bar}.dart` (steps 5, 6)
+- [x] `app/lib/ui/chat/widgets/offline_banner.dart` + `app/lib/ui/settings/settings_page.dart` (steps 7, 8)
+- [x] `app/lib/routing/app_router.dart` updated (step 9) — go_router + boot redirect
+- [x] `pi-extension/src/session/{agent_bridge,tool_gate,agent_bridge.test}.ts` (step 2)
+- [x] Contract `pairing.md` updated with `epk` + device-singleton Ed25519 fields
+- [x] `flutter test` in the app passes (76/76 after final wiring) — unit + widget
+- [x] `pnpm test` in pi-extension passes (36/36)
+- [x] Complete final wiring (App): `_productionConnectionFactory` real + PairingViewModel + PairingPage wired (zero `UnimplementedError`)
+- [x] Wiring runtime (Relay): `TcpListener::bind("0.0.0.0:3000")` + `tokio-tungstenite accept_async` + auth loop using `auth/challenge.rs` + peer registry `HashMap<peer_id, Sender>` + routing by outer envelope + graceful shutdown
+- [x] Wiring runtime (pi-extension slash): `/remote-pi`, `/remote-pi list`, `/remote-pi revoke` registered as slash commands via ExtensionFactory; event wiring uses `pi.on("tool_call"|"message_update"|"tool_execution_end"|"agent_end")` instead of `beforeToolCall` (documented SDK limitation)
+- [x] Wiring runtime (pi-extension real PeerChannel): `src/transport/{relay_client,peer_channel}.ts` — WS auth Ed25519 + ChaCha20-Poly1305 IETF encrypt/decrypt + outer envelope + `runHandshakeResponder` plugged into cmdPair (stub removed)
+- [x] Default URL/port aligned on the 3 sides: `http://localhost:3000` (env `REMOTE_PI_RELAY` on app/extension, `REMOTEPI_RELAY_PORT` on relay)
+- [ ] Roundtrip from step 10 passes on a simulator (manual: needs relay running + local Pi + device/simulator)
+- [ ] Offline banner appears in <5s after Pi closes (depends on the roundtrip)
+- [ ] Automatic reconnect works after closing and reopening the app (depends on the roundtrip)
+- [ ] Approval card for `Bash` appears, `Read` is auto-approved without UI (depends on the roundtrip)
+- [ ] Safety number matches visually between Pi terminal and app (depends on the roundtrip)
+- [ ] Final commit per wave: `mvp: chat ui + approval + bridge + reconexão`
 
 ---
 
-## Notas de execução
+## Execution notes
 
 1. **Wave structure**:
-   - Wave 0 (raiz): fechar Q1-Q5. Sem nova fonte de verdade — protocol.md
-     e pairing.md já cobrem.
-   - Wave 1 paralelo: passos 1+3+4 (app transport+conn+state) **e**
-     passo 2 (pi-ext bridge). Roda em paralelo (cwds diferentes).
-   - Wave 2 paralelo: passos 5+6+7+8+9 (app UI completa). Depende de
-     Wave 1 do app.
-   - Wave 3: passo 10 (roundtrip), sequencial e manual.
+   - Wave 0 (root): close Q1-Q5. No new source of truth — protocol.md
+     and pairing.md already cover it.
+   - Wave 1 parallel: steps 1+3+4 (app transport+conn+state) **and**
+     step 2 (pi-ext bridge). Runs in parallel (different cwds).
+   - Wave 2 parallel: steps 5+6+7+8+9 (complete app UI). Depends on
+     Wave 1 of the app.
+   - Wave 3: step 10 (roundtrip), sequential and manual.
 
-2. **State management em Wave 1**: Q1 precisa estar fechado antes de
-   começar a Wave. O passo 4 depende dessa decisão.
+2. **State management in Wave 1**: Q1 must be closed before starting
+   the wave. Step 4 depends on that decision.
 
-3. **`AgentSession` API**: confirmar com `@mariozechner/pi-coding-agent`
-   docs como o stream de eventos funciona (text_delta vs tool_call vs
-   done). Se a API mudar, ajustar `agent_bridge.ts` sem mexer no
-   contrato.
+3. **`AgentSession` API**: confirm with `@mariozechner/pi-coding-agent`
+   docs how the event stream works (text_delta vs tool_call vs
+   done). If the API changes, adjust `agent_bridge.ts` without touching the
+   contract.
 
-4. **Não inventar UI complexa**: chat é lista linear + bubbles + input.
-   Sem animações exageradas, sem drag-to-react, sem markdown rendering
-   (chunks de texto puro no MVP). Plano 06 ou v2 podem adicionar.
+4. **Don't invent complex UI**: chat is a linear list + bubbles + input.
+   No exaggerated animations, no drag-to-react, no markdown rendering
+   (plain text chunks in the MVP). Plan 06 or v2 can add it.
 
-5. **Approval card é parte do fluxo, não modal**: aparece inline na
-   conversa. Fica no histórico depois de approved/denied (deixa rastro
-   visual do que aconteceu).
+5. **Approval card is part of the flow, not a modal**: appears inline in the
+   conversation. Stays in the history after approved/denied (leaves a visual
+   trail of what happened).
 
-6. **Cancel é "stop generation" não "delete"**: cancela o turn em curso
-   no Pi, mensagens já recebidas ficam.
+6. **Cancel is "stop generation" not "delete"**: cancels the ongoing turn
+   on the Pi, messages already received stay.
 
-7. **`flutter_secure_storage` em simulador iOS**: usar
-   `IOSOptions.defaultOptions` com accessibility apropriada. Plan 04 já
-   deixou isso configurado em `pairing/storage.dart`.
+7. **`flutter_secure_storage` on iOS simulator**: use
+   `IOSOptions.defaultOptions` with appropriate accessibility. Plan 04 already
+   configured this in `pairing/storage.dart`.
 
 ---
 
-## Próximos planos
+## Next plans
 
-- **`06-relay-deploy.md`** — onde hospedar (Fly.io? Railway? self-hosted
-  Hetzner?), TLS real (Let's Encrypt), cert pinning no app contra a cert
-  real, instruções de self-host pra usuários paranoicos
-- **`07-revoke-and-multi-session.md`** (eventual, **só com demanda
-  real**) — revoke remoto (Pi mantém revogations list), multi-pareamento
-  com lista UX, switch de pareamento por gesto
+- **`06-relay-deploy.md`** — where to host (Fly.io? Railway? self-hosted
+  Hetzner?), real TLS (Let's Encrypt), cert pinning in the app against the
+  real cert, self-host instructions for paranoid users
+- **`07-revoke-and-multi-session.md`** (eventual, **only with real
+  demand**) — remote revoke (Pi keeps revocations list), multi-pairing
+  with list UX, pairing switch by gesture
 - **`08-app-polish.md`** (eventual) — markdown rendering, code
   highlighting, copy-message, search in history, dark mode toggle

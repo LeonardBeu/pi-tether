@@ -33,6 +33,7 @@ env:
 jobs:
   android:
     name: APK assinado
+    if: ${{ false }} # Android APK builds disabled 2026-12-23 (not needed atm) — remove this if: to re-enable
     runs-on: ubuntu-24.04
     defaults: { run: { working-directory: app } }
     env:

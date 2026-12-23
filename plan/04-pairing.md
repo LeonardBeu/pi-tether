@@ -1,78 +1,78 @@
-# Plano 04 — Pareamento (E2E)
+# Plan 04 — Pairing (E2E)
 
-Objetivo: implementar pareamento QR + cripto E2E entre **app** (Flutter) e **pi-extension** (Node) via **relay** (Rust). Modelo MVP: **1 pareamento = 1 sessão**.
+Goal: implement QR pairing + E2E crypto between the **app** (Flutter) and **pi-extension** (Node) via the **relay** (Rust). MVP model: **1 pairing = 1 session**.
 
-Resultado esperado ao final: rodar `/remote-pi` num Pi vivo gera QR, mobile escaneia, handshake fecha, app conversa com aquela sessão por canal cifrado. Quando Pi fecha, pareamento marca offline. Para outra sessão, novo QR.
+Expected outcome at the end: running `/remote-pi` on a live Pi generates a QR, mobile scans it, the handshake closes, and the app talks to that session over an encrypted channel. When the Pi closes, the pairing marks offline. For another session, a new QR.
 
-**Este plano não cobre**: switch_session, lista multi-sessão por projeto, project scope resolution, histórico de sessões. Tudo isso fica fora de escopo (ver `00-decisions.md`, seção "Em aberto").
-
----
-
-## Contexto
-
-Plan 03 entregou o protocolo de mensagens com framing JSONL e envelope externo `{ peer, ct }`. O campo `ct` é hoje base64 do JSON em claro — placeholder. Este plano ativa cifra real.
-
-Plan 02 e os 4 personas já estão configurados e o overlay `.orchestration/` foi ativado em Plan 03. Este plano também toca os 3 subprojetos (app + pi-extension + relay) — gatilho natural pra usar o overlay de orquestração.
-
-A decisão de escopo (revertida hoje, 2026-05-18, de C → A) está em `00-decisions.md` com strikethroughs. Resumo:
-
-- Pareamento é 1:1 com uma sessão Pi
-- Sem session manager, sem project scope, sem switch_session
-- N sessões = N pareamentos independentes
-- Quando Pi fecha, app mostra offline (sem reconectar a outra sessão)
-
-Trade-offs aceitos:
-- Power user precisa parear cada sessão separadamente
-- App não ressuscita sessão histórica — pra "voltar" a uma sessão antiga, dev abre Pi com `--session X` e roda `/remote-pi` novamente
-- Sem `switch_session` no protocolo (refletir em `contracts/protocol.md`)
-
-Ganho:
-- pi-extension não precisa expor `SessionManager.list()` nem `resume(id)`
-- relay não muda — autenticação por pubkey já é por-peer, não por-projeto
-- app UX simplifica: lista de pareamentos = lista de sessões, sem estado complexo
-- ~70% menos código vs modelo C
+**This plan does not cover**: switch_session, multi-session list per project, project scope resolution, session history. All of that is out of scope (see `00-decisions.md`, section "Open").
 
 ---
 
-## Decisões fixadas (do `00-decisions.md`, ainda válidas)
+## Context
 
-| Decisão | Valor |
+Plan 03 delivered the messaging protocol with JSONL framing and outer envelope `{ peer, ct }`. The `ct` field is currently base64 of plaintext JSON — a placeholder. This plan enables real encryption.
+
+Plan 02 and the 4 personas are already configured and the `.orchestration/` overlay was activated in Plan 03. This plan also touches the 3 subprojects (app + pi-extension + relay) — a natural trigger to use the orchestration overlay.
+
+The scope decision (reverted today, 2026-05-18, from C → A) is in `00-decisions.md` with strikethroughs. Summary:
+
+- Pairing is 1:1 with a Pi session
+- No session manager, no project scope, no switch_session
+- N sessions = N independent pairings
+- When Pi closes, app shows offline (without reconnecting to the other session)
+
+Accepted trade-offs:
+- Power user must pair each session separately
+- App does not resurrect a historical session — to "go back" to an old session, the dev opens Pi with `--session X` and runs `/remote-pi` again
+- No `switch_session` in the protocol (reflect that in `contracts/protocol.md`)
+
+Gain:
+- pi-extension doesn't need to expose `SessionManager.list()` or `resume(id)`
+- relay doesn't change — pubkey authentication is already per-peer, not per-project
+- app UX simplifies: pairing list = session list, no complex state
+- ~70% less code vs model C
+
+---
+
+## Fixed decisions (from `00-decisions.md`, still valid)
+
+| Decision | Value |
 |---|---|
-| Cifra simétrica | ChaCha20-Poly1305 (libsodium `crypto_secretbox_*` ou Noise transport) |
-| Cifra assimétrica | Curve25519 (libsodium `crypto_kx_*` ou Noise XX/IK) |
-| Protocolo de handshake | **A decidir neste plano** entre libsodium direto e Noise XX |
-| QR validity | 60s, rotaciona, single-use |
-| Forward secrecy | ECDH efêmero a cada reconexão |
-| Safety number | 6 emojis bilateral (estilo Signal). Opcional, exibido após handshake |
-| Identidade | Pubkey, sem username |
-| Auth no relay | Challenge-response (relay assina nonce com sua chave; peer responde com assinatura usando sua pubkey) |
-| Storage Mac | `~/.pi/remote/peers.json` (público: pubkeys + nomes) + Keychain (privado: chave longa) |
-| Storage mobile | Keychain (iOS) / Keystore (Android) — pubkey do peer + chave longa do mobile |
-| TLS 1.3 + cert pinning | Obrigatório no app contra o relay |
-| Lifetime do pareamento | Persistente até revoke (revoke não está no MVP — só previsto) |
+| Symmetric cipher | ChaCha20-Poly1305 (libsodium `crypto_secretbox_*` or Noise transport) |
+| Asymmetric cipher | Curve25519 (libsodium `crypto_kx_*` or Noise XX/IK) |
+| Handshake protocol | **To be decided in this plan** between libsodium direct and Noise XX |
+| QR validity | 60s, rotates, single-use |
+| Forward secrecy | Ephemeral ECDH on each reconnection |
+| Safety number | 6 emojis bilateral (Signal-style). Optional, shown after handshake |
+| Identity | Pubkey, no username |
+| Auth on the relay | Challenge-response (relay signs nonce with its key; peer responds with a signature using its pubkey) |
+| Mac storage | `~/.pi/remote/peers.json` (public: pubkeys + names) + Keychain (private: long key) |
+| Mobile storage | Keychain (iOS) / Keystore (Android) — peer's pubkey + mobile's long key |
+| TLS 1.3 + cert pinning | Mandatory in the app against the relay |
+| Pairing lifetime | Persistent until revoke (revoke is not in the MVP — only anticipated) |
 
 ---
 
-## Decisões fechadas neste plano (2026-05-18)
+## Decisions closed in this plan (2026-05-18)
 
-**Q1: protocolo de handshake → Noise XX (Caminho C)**
+**Q1: handshake protocol → Noise XX (Path C)**
 
-Stack escolhido:
-- **Node** (pi-extension): `noise-protocol` (npm) — implementação Noise XX pura, sem amarração libp2p
-- **Dart** (app): `cryptography` (dint.dev) como base + implementar Noise XX manual seguindo [spec oficial](https://noiseprotocol.org/noise.html) em ~200 LOC. Não há lib Noise XX madura pura Dart (`noise_protocol_framework` tem só 69 downloads/sem — risco pra cripto crítica)
-- **Rust** (relay): `ed25519-dalek` pra challenge-response. Relay **não participa** do Noise — só autentica peers e roteia ciphertext
+Chosen stack:
+- **Node** (pi-extension): `noise-protocol` (npm) — pure Noise XX implementation, no libp2p coupling
+- **Dart** (app): `cryptography` (dint.dev) as base + implement Noise XX manually following the [official spec](https://noiseprotocol.org/noise.html) in ~200 LOC. There is no mature pure-Dart Noise XX lib (`noise_protocol_framework` has only 69 downloads/wk — risky for critical crypto)
+- **Rust** (relay): `ed25519-dalek` for challenge-response. The relay **does not participate** in Noise — it only authenticates peers and routes ciphertext
 
-Validação obrigatória:
-- Test vectors oficiais do Noise pra Dart manual
-- Roundtrip Node↔Dart no localhost antes de declarar done
+Mandatory validation:
+- Official Noise test vectors for the manual Dart
+- Node↔Dart roundtrip on localhost before declaring done
 
-**Q2: pacote Dart de cripto → `cryptography` (dint.dev)**
+**Q2: Dart crypto package → `cryptography` (dint.dev)**
 
-309k downloads/semana, X25519 + ChaCha20-Poly1305 + HKDF + Ed25519 todos presentes. Híbrido (platform crypto + Dart fallback). Substitui o que era pré-considerado (`sodium_libs`).
+309k downloads/week, X25519 + ChaCha20-Poly1305 + HKDF + Ed25519 all present. Hybrid (platform crypto + Dart fallback). Replaces what was pre-considered (`sodium_libs`).
 
 ---
 
-## Estrutura final esperada
+## Expected final structure
 
 ```
 remote_pi/
@@ -107,15 +107,15 @@ remote_pi/
         └── auth_test.rs                   ← unit
 ```
 
-Note: relay autentica pubkey no momento de WS connect, mas **não decifra payload**. Cripto E2E é entre app e pi-extension. Relay vê só `{ peer, ct }`.
+Note: the relay authenticates the pubkey at WS connect time, but **does not decrypt the payload**. E2E crypto is between app and pi-extension. The relay sees only `{ peer, ct }`.
 
 ---
 
-## Passo 1 — `.orchestration/contracts/pairing.md`
+## Step 1 — `.orchestration/contracts/pairing.md`
 
-**Função**: fonte de verdade do pareamento. App, pi-extension e relay implementam tipos derivados.
+**Purpose**: source of truth for pairing. App, pi-extension and relay implement derived types.
 
-**Conteúdo mínimo**:
+**Minimum content**:
 
 ```markdown
 # Contrato — Pareamento
@@ -204,160 +204,160 @@ Em cada reconexão:
 - Sem propagação remota — cada lado limpa seu próprio storage
 ```
 
-**Critério de aceite**: arquivo existe, lido por orquestrador como `contracts/pairing.md`, referenciado pelos passos 2-4.
+**Acceptance criterion**: file exists, read by the orchestrator as `contracts/pairing.md`, referenced by steps 2-4.
 
 ---
 
-## Passo 2 — pi-extension: QR + handshake + storage
+## Step 2 — pi-extension: QR + handshake + storage
 
-**Localização**: `pi-extension/src/pairing/`
+**Location**: `pi-extension/src/pairing/`
 
-**Função**: gerar QR efêmero, responder ao handshake Noise XX vindo do app, persistir peer.
+**Purpose**: generate an ephemeral QR, respond to the Noise XX handshake coming from the app, persist the peer.
 
-**Comandos novos expostos pelo Pi**:
-- `/remote-pi` — gera QR (60s, rotaciona até alguém parear ou comando cancelar)
-- `/remote-pi list` — lista peers persistidos
-- `/remote-pi revoke <nome>` — previsto no contrato, deixar como `TODO` no MVP
+**New commands exposed by Pi**:
+- `/remote-pi` — generates QR (60s, rotates until someone pairs or the cancel command)
+- `/remote-pi list` — lists persisted peers
+- `/remote-pi revoke <nome>` — anticipated in the contract, leave as `TODO` in the MVP
 
-**Dependências a instalar** (pi-extension/package.json):
-- `noise-protocol` — Noise XX puro (decidido)
-- `qrcode-terminal` — render QR no terminal
-- `keytar` — wrapper Keychain Node
-- `tweetnacl` ou `@noble/ed25519` — só pra assinar challenge do relay (Ed25519 separado do X25519 do Noise)
+**Dependencies to install** (pi-extension/package.json):
+- `noise-protocol` — pure Noise XX (decided)
+- `qrcode-terminal` — render QR in the terminal
+- `keytar` — Node Keychain wrapper
+- `tweetnacl` or `@noble/ed25519` — only to sign the relay's challenge (Ed25519 separate from Noise's X25519)
 
-**Critério de aceite**:
-- `/remote-pi` no Pi rodando exibe QR escaneável (~30 chars/lado)
-- QR é regenerado a cada 60s
-- Mobile escaneia → handshake fecha → safety number aparece em ambos os lados
-- `~/.pi/remote/peers.json` ganha entrada
-- Test roundtrip em `pairing.test.ts` simula app local com Noise initiator e fecha handshake
+**Acceptance criterion**:
+- `/remote-pi` on a running Pi displays a scannable QR (~30 chars/side)
+- QR is regenerated every 60s
+- Mobile scans → handshake closes → safety number appears on both sides
+- `~/.pi/remote/peers.json` gains an entry
+- Roundtrip test in `pairing.test.ts` simulates a local app with Noise initiator and closes the handshake
 
 ---
 
-## Passo 3 — app: scanner + handshake + storage
+## Step 3 — app: scanner + handshake + storage
 
-**Localização**: `app/lib/pairing/`
+**Location**: `app/lib/pairing/`
 
-**Função**: escanear QR, iniciar Noise XX, derivar safety number, persistir pareamento no Keychain.
+**Purpose**: scan the QR, start Noise XX, derive the safety number, persist the pairing in the Keychain.
 
-**Dependências a instalar** (`app/pubspec.yaml`):
-- `mobile_scanner` — scanner QR moderno (substitui `qr_code_scanner` legado)
+**Dependencies to install** (`app/pubspec.yaml`):
+- `mobile_scanner` — modern QR scanner (replaces legacy `qr_code_scanner`)
 - `flutter_secure_storage` — Keychain/Keystore wrapper
-- `cryptography` — X25519, ChaCha20-Poly1305, HKDF, Ed25519 (decidido — ver Q2)
+- `cryptography` — X25519, ChaCha20-Poly1305, HKDF, Ed25519 (decided — see Q2)
 
-Noise XX é implementado a mão sobre `cryptography`, em `lib/pairing/noise.dart`, seguindo a spec literalmente. Test vectors oficiais do Noise (em `app/test/noise_vectors.dart`) garantem compatibilidade com o lado Node.
+Noise XX is implemented by hand over `cryptography`, in `lib/pairing/noise.dart`, following the spec literally. Official Noise test vectors (in `app/test/noise_vectors.dart`) guarantee compatibility with the Node side.
 
-**UI mínima** (já vimos no mockup):
-- Tela "Pair device" com viewfinder QR
-- Após scan: tela de safety number (6 emojis) com botão "Confirma" e "Diferente"
-- Sucesso: vai direto pra tela de chat daquela sessão (não há lista no MVP — 1:1)
+**Minimal UI** (already seen in the mockup):
+- "Pair device" screen with QR viewfinder
+- After scan: safety number screen (6 emojis) with "Confirm" and "Different" buttons
+- Success: goes straight to the chat screen for that session (there is no list in the MVP — 1:1)
 
-**Critério de aceite**:
-- App escaneia QR válido → handshake fecha em <3s no localhost
-- QR expirado mostra erro "QR expired, gere outro no Mac"
-- Safety number aparece e é igual ao do terminal Pi
-- Pareamento salvo em Keychain (verificado com `flutter_secure_storage.readAll()`)
-- Próxima abertura do app reconecta automaticamente ao peer salvo
-
----
-
-## Passo 4 — relay: challenge-response (autenticação de peer)
-
-**Localização**: `relay/src/auth/`
-
-**Função**: autenticar pubkey antes de permitir WS estabelecer canal. Relay não decifra payload — só impede peers não-autenticados de roteamento.
-
-**Mecanismo**:
-1. Cliente abre WS, envia `{ "type": "hello", "pubkey": "..." }`
-2. Relay responde `{ "type": "challenge", "nonce": "<32 bytes random>" }`
-3. Cliente assina `nonce` com sua privkey de longo prazo e envia `{ "type": "auth", "sig": "..." }`
-4. Relay valida assinatura com `pubkey` declarada
-5. Se válido → adiciona peer ao roteamento. Se não → fecha WS
-
-**Cripto**: Ed25519 (libsodium `crypto_sign_*`) — separado da Curve25519 usada pra X25519/Noise. Padrão: Ed25519 pra identidade, X25519 pra key agreement.
-
-**Dependências relay** (`Cargo.toml`):
-- `ed25519-dalek` ou `dalek-cryptography` — verificação Ed25519
-- `rand` (já tem) — nonce
-
-**Critério de aceite**:
-- Cliente sem `hello` → WS fecha em <100ms
-- Cliente com assinatura inválida → WS fecha
-- Cliente com assinatura válida → mensagens routeam pra peer destinatário
-- Test `auth_test.rs` cobre os 3 casos
+**Acceptance criterion**:
+- App scans a valid QR → handshake closes in <3s on localhost
+- Expired QR shows error "QR expired, generate another on the Mac"
+- Safety number appears and matches the Pi terminal's
+- Pairing saved in Keychain (verified with `flutter_secure_storage.readAll()`)
+- Next app open reconnects automatically to the saved peer
 
 ---
 
-## Passo 5 — Roundtrip integrado (3 lados)
+## Step 4 — relay: challenge-response (peer authentication)
 
-**Função**: validar que tudo conecta de ponta a ponta com cifra real.
+**Location**: `relay/src/auth/`
 
-**Cenário**:
-1. Sobe relay local (`cargo run` no relay)
-2. Sobe pi-extension num Pi local (`pi --no-auto-quit` + comando `/remote-pi`)
-3. App em simulador iOS escaneia QR
-4. Handshake fecha, safety number bate
-5. App envia `user_message`, pi-extension recebe via canal cifrado
-6. Pi processa, retorna `agent_chunk` streaming
-7. App renderiza
-8. Mata o Pi → app mostra offline em <5s
+**Purpose**: authenticate the pubkey before allowing the WS to establish a channel. The relay does not decrypt the payload — it only prevents unauthenticated peers from being routed.
 
-**Critério de aceite**:
-- Cenário acima roda end-to-end sem erros
-- Wireshark/tcpdump no relay confirma que `ct` é opaco (não-JSON-legível)
-- Reiniciar app reconecta automaticamente sem novo pareamento
-- 2 Pi terminals na mesma pasta = 2 QRs distintos = 2 pareamentos independentes (não interfere)
+**Mechanism**:
+1. Client opens WS, sends `{ "type": "hello", "pubkey": "..." }`
+2. Relay responds `{ "type": "challenge", "nonce": "<32 bytes random>" }`
+3. Client signs `nonce` with its long-term private key and sends `{ "type": "auth", "sig": "..." }`
+4. Relay validates the signature with the declared `pubkey`
+5. If valid → adds peer to routing. If not → closes WS
+
+**Crypto**: Ed25519 (libsodium `crypto_sign_*`) — separate from the Curve25519 used for X25519/Noise. Convention: Ed25519 for identity, X25519 for key agreement.
+
+**Relay dependencies** (`Cargo.toml`):
+- `ed25519-dalek` or `dalek-cryptography` — Ed25519 verification
+- `rand` (already has it) — nonce
+
+**Acceptance criterion**:
+- Client without `hello` → WS closes in <100ms
+- Client with invalid signature → WS closes
+- Client with valid signature → messages route to the destination peer
+- Test `auth_test.rs` covers the 3 cases
 
 ---
 
-## Passo 6 — Refletir mudanças em `contracts/protocol.md`
+## Step 5 — Integrated roundtrip (3 sides)
 
-**Função**: remover tipos que foram revertidos junto com a decisão de escopo.
+**Purpose**: validate that everything connects end-to-end with real encryption.
 
-**Remover** do protocol.md (se presentes):
-- Tipo `switch_session`
-- Tipo `list_sessions` no shape multi-sessão
-- Campos relacionados a `project_scope`
+**Scenario**:
+1. Start local relay (`cargo run` in the relay)
+2. Start pi-extension on a local Pi (`pi --no-auto-quit` + `/remote-pi` command)
+3. App on an iOS simulator scans the QR
+4. Handshake closes, safety number matches
+5. App sends `user_message`, pi-extension receives via encrypted channel
+6. Pi processes, returns streaming `agent_chunk`
+7. App renders
+8. Kills the Pi → app shows offline in <5s
 
-**Manter** (relacionados a 1:1 pareamento ↔ sessão):
+**Acceptance criterion**:
+- The scenario above runs end-to-end without errors
+- Wireshark/tcpdump on the relay confirms `ct` is opaque (not JSON-readable)
+- Restarting the app reconnects automatically without a new pairing
+- 2 Pi terminals in the same folder = 2 distinct QRs = 2 independent pairings (no interference)
+
+---
+
+## Step 6 — Reflect changes in `contracts/protocol.md`
+
+**Purpose**: remove types that were reverted along with the scope decision.
+
+**Remove** from protocol.md (if present):
+- `switch_session` type
+- `list_sessions` type in the multi-session shape
+- Fields related to `project_scope`
+
+**Keep** (related to 1:1 pairing ↔ session):
 - `user_message`, `agent_chunk`, `tool_request`, `approval`, `error`, `ping`/`pong`
 
-**Critério de aceite**:
-- `contracts/protocol.md` reflete só os tipos do MVP A
-- Fixtures em `contracts/fixtures/` removem qualquer cenário multi-sessão
-- pi-extension, app e relay implementam tipos derivados sem código morto
+**Acceptance criterion**:
+- `contracts/protocol.md` reflects only the types of MVP A
+- Fixtures in `contracts/fixtures/` remove any multi-session scenario
+- pi-extension, app and relay implement derived types with no dead code
 
 ---
 
 ## Definition of Done
 
-- [x] `.orchestration/contracts/pairing.md` escrito (passo 1)
-- [x] Q1 e Q2 decididos em conversa explícita (Noise XX + SHA-256, `cryptography` no Dart)
-- [x] `.orchestration/contracts/emoji_alphabet_256.txt` canônico (compartilhado entre Dart/Node)
-- [x] `pi-extension/src/pairing/` implementado (passo 2) — Noise XX SHA-256 + cacophony test vector passa
-- [x] `app/lib/pairing/` implementado (passo 3) — Noise XX manual sobre `cryptography`
-- [x] `relay/src/auth/` implementado (passo 4) — Ed25519 challenge-response
-- [ ] Roundtrip integrado passa (passo 5) — **parking** (decisão de pular por ora, retomar quando for testar manual)
-- [x] `contracts/protocol.md` atualizado para 1:1 (passo 6 — feito antes da Wave 1)
-- [x] `~/.pi/remote/peers.json` persiste corretamente no Mac (validado em unit test do Extension)
-- [ ] Mobile reconecta automaticamente após reabrir app (depende do passo 5)
-- [ ] 2 Pi terminals = 2 pareamentos independentes (depende do passo 5)
-- [ ] Safety number bate visualmente em pelo menos 1 teste manual (depende do passo 5)
-- [ ] Commit final por wave (orquestrador): `pairing: e2e crypto + qr + storage`
+- [x] `.orchestration/contracts/pairing.md` written (step 1)
+- [x] Q1 and Q2 decided in explicit conversation (Noise XX + SHA-256, `cryptography` on Dart)
+- [x] `.orchestration/contracts/emoji_alphabet_256.txt` canonical (shared between Dart/Node)
+- [x] `pi-extension/src/pairing/` implemented (step 2) — Noise XX SHA-256 + cacophony test vector passes
+- [x] `app/lib/pairing/` implemented (step 3) — manual Noise XX over `cryptography`
+- [x] `relay/src/auth/` implemented (step 4) — Ed25519 challenge-response
+- [ ] Integrated roundtrip passes (step 5) — **parking** (decision to skip for now, resume when doing manual testing)
+- [x] `contracts/protocol.md` updated for 1:1 (step 6 — done before Wave 1)
+- [x] `~/.pi/remote/peers.json` persists correctly on the Mac (validated in Extension unit test)
+- [ ] Mobile reconnects automatically after reopening the app (depends on step 5)
+- [ ] 2 Pi terminals = 2 independent pairings (depends on step 5)
+- [ ] Safety number matches visually in at least 1 manual test (depends on step 5)
+- [ ] Final commit per wave (orchestrator): `pairing: e2e crypto + qr + storage`
 
 ---
 
-## Notas de execução
+## Execution notes
 
-1. **Use o overlay `.orchestration/`** ativado em plan 03. Cada subprojeto recebe sua task via `[ORCH:04-NN]` e escreve `results/04-NN.md`.
-2. **Wave 0**: passo 1 (contract). Wave 1: passos 2+3+4 em paralelo. Wave 2: passo 5 (roundtrip, sequencial). Wave 3: passo 6 (refletir mudanças no protocolo, sequencial).
-3. **Não rolar cripto manual** — qualquer dúvida, parar e perguntar. "Não inventar protocolo" é princípio fixado.
-4. **Cert pinning no app** — adicionar quando relay tiver TLS real (provavelmente em plan 06 ao decidir hosting). No MVP local, deixar pinned na cert de dev (mkcert) e documentar.
+1. **Use the `.orchestration/` overlay** activated in plan 03. Each subproject receives its task via `[ORCH:04-NN]` and writes `results/04-NN.md`.
+2. **Wave 0**: step 1 (contract). Wave 1: steps 2+3+4 in parallel. Wave 2: step 5 (roundtrip, sequential). Wave 3: step 6 (reflect changes in the protocol, sequential).
+3. **Don't roll manual crypto** — if in doubt, stop and ask. "Don't invent a protocol" is a fixed principle.
+4. **Cert pinning in the app** — add it when the relay has real TLS (probably in plan 06 when deciding hosting). In the local MVP, leave pinned to the dev cert (mkcert) and document it.
 
 ---
 
-## Próximos planos
+## Next plans
 
-- **`05-mvp-features.md`** — features de app fora do pareamento: chat UI, approval cards inline, indicador de streaming, settings, revoke. UX completa do que já temos cifrado.
-- **`06-relay-deploy.md`** — onde hospedar, TLS, custos, fallback self-hosted. Inclui cert pinning real e domínio.
-- **`07-v2-multi-session.md`** (eventual, **só com demanda real**) — reverter pra C: project scope, lista multi-sessão, switch_session. Verificar antes que decisão foi correta de cortar pro MVP.
+- **`05-mvp-features.md`** — app features beyond pairing: chat UI, inline approval cards, streaming indicator, settings, revoke. Complete UX of what we already have encrypted.
+- **`06-relay-deploy.md`** — where to host, TLS, costs, self-hosted fallback. Includes real cert pinning and domain.
+- **`07-v2-multi-session.md`** (eventual, **only with real demand**) — revert to C: project scope, multi-session list, switch_session. Check beforehand whether the decision to cut it for the MVP was correct.

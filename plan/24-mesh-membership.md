@@ -1,107 +1,107 @@
-# Plano 24 — Membership do Owner persistida no relay
+# Plan 24 — Owner membership persisted on the relay
 
-Objetivo: persistir a **lista de peers (Pis) + nicknames** que pertencem a um Owner num storage com estado no relay, assinada pela Owner-key, com recuperação automática ao reinstalar app ou trocar de device. Resolve diretamente o cenário observado pós-Wave 2 do plan/23: "reinstalei o app, identidade voltou via iCloud, mas peers sumiram → app vai pra welcome".
+Goal: persist the **list of peers (Pis) + nicknames** that belong to an Owner in a stateful store on the relay, signed by the Owner-key, with automatic recovery when reinstalling the app or changing devices. Directly resolves the scenario observed after Wave 2 of plan/23: "I reinstalled the app, the identity came back via iCloud, but peers disappeared → app goes to welcome".
 
-Esta é a **primeira pavimentação concreta** da visão PC-mesh (ver memory `project-vision-pc-mesh`). Aqui o relay deixa de ser stateless e vira "cartório de cópias autenticadas": guarda blobs assinados pela Owner-sk, qualquer cliente verifica localmente.
+This is the **first concrete paving** of the PC-mesh vision (see memory `project-vision-pc-mesh`). Here the relay stops being stateless and becomes a "notary of authenticated copies": it stores blobs signed by the Owner-sk, and any client verifies locally.
 
 ---
 
-## Contexto e relação com plan/23
+## Context and relation to plan/23
 
-Pós-Wave 2 do plan/23:
-- Owner-key sincroniza via iCloud Keychain / Block Store (plugin `remote_pi_identity`)
-- Lista de peers vive **só local** em `flutter_secure_storage` (sem `synchronizable`)
-- Re-pareamento manual ao reinstalar/trocar device foi trade-off **aceito como temporário**
+After Wave 2 of plan/23:
+- Owner-key syncs via iCloud Keychain / Block Store (plugin `remote_pi_identity`)
+- Peer list lives **only locally** in `flutter_secure_storage` (without `synchronizable`)
+- Manual re-pairing when reinstalling/changing devices was a trade-off **accepted as temporary**
 
-Este plano fecha esse gap, mantendo Owner-key onde está (plataforma) e movendo membership pro relay como autoridade assinada.
+This plan closes that gap, keeping the Owner-key where it is (platform) and moving membership to the relay as a signed authority.
 
-### O que muda na natureza do relay
+### What changes in the nature of the relay
 
-Hoje (pós-plan 23):
-- Stateful pra rooms/presence em memória (não persistido)
-- Sem disco
+Today (post-plan 23):
+- Stateful for rooms/presence in memory (not persisted)
+- No disk
 - `~1k LOC Rust`
 
-Após este plano:
-- Stateful pra rooms/presence em memória **+ persistência de mesh_versions em SQLite**
-- Schema de uma tabela
-- ~150-250 LOC novas
+After this plan:
+- Stateful for rooms/presence in memory **+ persistence of mesh_versions in SQLite**
+- One-table schema
+- ~150-250 new LOC
 
-Continua **neutro**: relay valida assinatura mas nunca decide membership — só armazena o que foi assinado pelo Owner. Comprometer o relay permite negar serviço, não forjar membership (sem Owner-sk).
+Stays **neutral**: the relay validates the signature but never decides membership — it only stores what was signed by the Owner. Compromising the relay allows denying service, not forging membership (no Owner-sk).
 
-Revisão formal de decisão fixada: `00-decisions.md` linha "Relay stateless" passa a precisar de strikethrough com nota apontando este plano.
+Formal revision of a fixed decision: the `00-decisions.md` line "Relay stateless" gets a strikethrough with a note pointing to this plan.
 
 ---
 
-## Decisões fixadas neste plano
+## Decisions fixed in this plan
 
-| Decisão | Valor |
+| Decision | Value |
 |---|---|
-| Autoridade | Owner-key (Ed25519) é a única fonte de verdade. Relay verifica assinatura, nunca decide membership |
-| Storage no relay | **SQLite** (uma tabela `mesh_versions`). Embedded, sem servidor adicional. Self-hosting continua trivial |
-| Versionamento | Monotônico crescente (`version: int`). Anti-rollback: cliente rejeita versão menor que a última vista local |
-| Concorrência | **Last-write-wins** (LWW). Dois devices editando ao mesmo tempo → último a publicar ganha. Cliente que perdeu re-busca e percebe sobrescrita. Aceito pra MVP por simplicidade |
-| Conteúdo do blob | **Plaintext signed** — relay armazena JSON assinado mas em claro. Relay sabe topology social (quem é dono de quais Pis, nicknames). Coerente com modelo de relay público + recomendação de self-hosting |
-| Cifrar nicknames? | **Não no MVP.** Trade-off documentado. Variante "blob cifrado opaco" fica como evolução se demanda real aparecer |
-| Endpoint HTTP | `POST /mesh/<owner_pk_hash>` (escrita), `GET /mesh/<owner_pk_hash>` (leitura). HTTP separado do WebSocket — relay já expõe `/health` em port separada, modelo análogo |
-| Identificação | `owner_pk_hash = sha256(owner_pk)` na URL. `owner_pk` raw no body pra verificação |
-| Quem publica | Qualquer device com Owner-sk (no plan/23 todos os devices móveis têm via Keychain). Assinatura prova autorização |
-| Pi-extension | Consome mesh_versions ao iniciar + periodicamente (polling). Se não está mais listado, se desliga (self-revoke) |
-| Backup do SQLite | Operacional do relay. Não é responsabilidade do plano de protocolo |
+| Authority | Owner-key (Ed25519) is the single source of truth. Relay verifies the signature, never decides membership |
+| Storage on the relay | **SQLite** (one table `mesh_versions`). Embedded, no extra server. Self-hosting stays trivial |
+| Versioning | Monotonically increasing (`version: int`). Anti-rollback: client rejects a version lower than the last one seen locally |
+| Concurrency | **Last-write-wins** (LWW). Two devices editing at the same time → the last to publish wins. The client that lost re-fetches and notices the overwrite. Accepted for MVP for simplicity |
+| Blob content | **Plaintext signed** — relay stores signed JSON but in the clear. Relay knows the social topology (who owns which Pis, nicknames). Coherent with public relay model + self-hosting recommendation |
+| Encrypt nicknames? | **No in the MVP.** Documented trade-off. The "opaque encrypted blob" variant stays as an evolution if real demand appears |
+| HTTP endpoint | `POST /mesh/<owner_pk_hash>` (write), `GET /mesh/<owner_pk_hash>` (read). HTTP separate from the WebSocket — the relay already exposes `/health` on a separate port, analogous model |
+| Identification | `owner_pk_hash = sha256(owner_pk)` in the URL. Raw `owner_pk` in the body for verification |
+| Who publishes | Any device with the Owner-sk (in plan/23 all mobile devices have it via Keychain). The signature proves authorization |
+| Pi-extension | Consumes mesh_versions at startup + periodically (polling). If it is no longer listed, it disconnects (self-revoke) |
+| SQLite backup | Relay's operational concern. Not the responsibility of the protocol plan |
 
 ---
 
-## Decisões fechadas (2026-05-23, defaults pra Wave 1)
+## Decisions closed (2026-05-23, defaults for Wave 1)
 
-- **Q1 — Periodicidade do polling**: **60s em foreground** + leitura on-demand em boot, reconexão WS e mutações. Push via WS fica como otimização futura.
-- **Q2 — Retenção de versões**: **só última versão por `owner_pk_hash`** (UPSERT). Sem histórico no MVP.
-- **Q3 — Primeiro mesh_versions**: cliente sempre `GET` antes de `POST`. Se relay retorna `404`, assume `current_version = 0` e publica `version: 1`. Concorrência inicial resolve via LWW (último vence).
-- **Q4 — Limite de tamanho**: **cap defensivo de 500KB** no relay (responde `413 Payload Too Large` se body acima). Cliente não impõe cap de N peers — confia que 500KB é folga absoluta na prática.
-- **Q5 — Cliente que perdeu LWW**: detecta comparando blob publicado com blob retornado no próximo poll. **Loga warning + aceita a perda silenciosamente.** Sem retry automático no MVP.
+- **Q1 — Polling frequency**: **60s in foreground** + on-demand read at boot, WS reconnect, and mutations. Push via WS stays as a future optimization.
+- **Q2 — Version retention**: **only the last version per `owner_pk_hash`** (UPSERT). No history in the MVP.
+- **Q3 — First mesh_versions**: client always `GET`s before `POST`ing. If the relay returns `404`, it assumes `current_version = 0` and publishes `version: 1`. Initial concurrency resolved via LWW (last wins).
+- **Q4 — Size limit**: **defensive cap of 500KB** on the relay (responds `413 Payload Too Large` if body is above). Client imposes no cap of N peers — trusts that 500KB is absolute slack in practice.
+- **Q5 — Client that lost the LWW**: detects it by comparing the published blob with the blob returned in the next poll. **Logs a warning + silently accepts the loss.** No automatic retry in the MVP.
 
 ---
 
-## Estrutura final esperada
+## Expected final structure
 
 ```
 remote_pi/
 ├── relay/
-│   ├── Cargo.toml                            ← adiciona rusqlite, sha2, ed25519-dalek (já tem)
+│   ├── Cargo.toml                            ← adds rusqlite, sha2, ed25519-dalek (already has it)
 │   ├── src/
 │   │   ├── lib.rs
-│   │   ├── main.rs                           ← inicializa SQLite + monta router HTTP
-│   │   ├── mesh/                             ← novo módulo
+│   │   ├── main.rs                           ← initializes SQLite + mounts HTTP router
+│   │   ├── mesh/                             ← new module
 │   │   │   ├── mod.rs
-│   │   │   ├── store.rs                      ← SQLite wrapper (upsert/get por hash)
+│   │   │   ├── store.rs                      ← SQLite wrapper (upsert/get by hash)
 │   │   │   ├── handler.rs                    ← HTTP handlers GET/POST
-│   │   │   ├── verify.rs                     ← validação Ed25519 + monotonic version
+│   │   │   ├── verify.rs                     ← Ed25519 validation + monotonic version
 │   │   │   └── types.rs                      ← MeshBlob, MeshVersion structs
 │   │   └── handlers/...
 │   ├── tests/mesh_test.rs                    ← integration: post + get + anti-rollback
 │   └── migrations/
-│       └── 001_mesh_versions.sql             ← schema inicial
+│       └── 001_mesh_versions.sql             ← initial schema
 ├── app/
 │   ├── lib/
-│   │   ├── data/mesh/                        ← novo módulo
-│   │   │   ├── mesh_client.dart              ← HTTP client contra o relay
-│   │   │   ├── mesh_blob.dart                ← (de)serialização canônica + assinatura
-│   │   │   └── mesh_sync_service.dart        ← orquestra publish/consume + poll
-│   │   ├── pairing/storage.dart              ← PairingStorage vira cache; source é MeshClient
-│   │   └── config/dependencies.dart          ← registra MeshClient + MeshSyncService
+│   │   ├── data/mesh/                        ← new module
+│   │   │   ├── mesh_client.dart              ← HTTP client against the relay
+│   │   │   ├── mesh_blob.dart                ← canonical (de)serialization + signature
+│   │   │   └── mesh_sync_service.dart        ← orchestrates publish/consume + poll
+│   │   ├── pairing/storage.dart              ← PairingStorage becomes a cache; source is MeshClient
+│   │   └── config/dependencies.dart          ← registers MeshClient + MeshSyncService
 │   └── test/data/mesh/...
 ├── pi-extension/
 │   ├── src/
-│   │   ├── mesh/                             ← novo módulo
-│   │   │   ├── client.ts                     ← HTTP fetch + verify Ed25519
-│   │   │   └── self_revoke.ts                ← poll + se-desliga
-│   │   └── index.ts                          ← inicia mesh client ao bootstrap
+│   │   ├── mesh/                             ← new module
+│   │   │   ├── client.ts                     ← HTTP fetch + Ed25519 verify
+│   │   │   └── self_revoke.ts                ← poll + self-disconnect
+│   │   └── index.ts                          ← starts mesh client at bootstrap
 │   └── src/mesh/client.test.ts
-└── plan/24-mesh-membership.md                ← este arquivo
+└── plan/24-mesh-membership.md                ← this file
 ```
 
 ---
 
-## Estrutura do mesh blob (canonical)
+## Mesh blob structure (canonical)
 
 ```json
 {
@@ -120,20 +120,20 @@ remote_pi/
 }
 ```
 
-Wrapper assinado (o que vai no body do POST e no banco):
+Signed wrapper (what goes in the POST body and in the database):
 
 ```json
 {
-  "blob": "<base64 do JSON acima, canonicalized — chaves ordenadas, sem espaços>",
-  "sig": "<base64 da Ed25519 sig sobre blob bytes>"
+  "blob": "<base64 of the JSON above, canonicalized — keys sorted, no spaces>",
+  "sig": "<base64 of the Ed25519 sig over blob bytes>"
 }
 ```
 
-Canonicalização importa pra verificação determinística — diferentes serializadores JSON podem gerar bytes diferentes pro mesmo objeto lógico. Decisão: usar JSON com chaves ordenadas alfabeticamente + separadores `,` e `:` sem espaços. Mesma regra em Dart, Rust, TypeScript.
+Canonicalization matters for deterministic verification — different JSON serializers can produce different bytes for the same logical object. Decision: use JSON with keys sorted alphabetically + separators `,` and `:` without spaces. Same rule in Dart, Rust, TypeScript.
 
 ---
 
-## API HTTP
+## HTTP API
 
 ### `POST /mesh/<owner_pk_hash>`
 
@@ -145,25 +145,25 @@ Request body:
 }
 ```
 
-Servidor:
-1. Decodifica `blob` (base64 → bytes JSON)
-2. Parse pra extrair `owner_pk` e `version`
-3. Verifica `sha256(owner_pk) == owner_pk_hash` na URL
-4. Verifica `Ed25519::verify(blob_bytes, sig, owner_pk)`
-5. Lê versão atual do banco. Se existe e `new_version <= current_version` → 409 Conflict
-6. UPSERT na tabela
-7. 200 OK com `{version, updated_at}`
+Server:
+1. Decodes `blob` (base64 → JSON bytes)
+2. Parses to extract `owner_pk` and `version`
+3. Verifies `sha256(owner_pk) == owner_pk_hash` in the URL
+4. Verifies `Ed25519::verify(blob_bytes, sig, owner_pk)`
+5. Reads current version from the database. If it exists and `new_version <= current_version` → 409 Conflict
+6. UPSERT in the table
+7. 200 OK with `{version, updated_at}`
 
-Respostas:
-- `200 OK` — gravado
-- `400 Bad Request` — JSON inválido, base64 quebrado, version não numérico
-- `403 Forbidden` — assinatura inválida ou owner_pk_hash não bate
-- `409 Conflict` — version não é maior que current (caller deve re-fetch e re-tentar)
-- `413 Payload Too Large` — blob > 500KB (defensivo)
+Responses:
+- `200 OK` — stored
+- `400 Bad Request` — invalid JSON, broken base64, non-numeric version
+- `403 Forbidden` — invalid signature or owner_pk_hash mismatch
+- `409 Conflict` — version is not greater than current (caller must re-fetch and retry)
+- `413 Payload Too Large` — blob > 500KB (defensive)
 
 ### `GET /mesh/<owner_pk_hash>?since=<version>`
 
-Query opcional `since`. Se `current_version <= since`, retorna 304 Not Modified (cliente já tem a última).
+Optional query `since`. If `current_version <= since`, returns 304 Not Modified (client already has the latest).
 
 Response body (200):
 ```json
@@ -175,25 +175,25 @@ Response body (200):
 }
 ```
 
-Respostas:
-- `200 OK` — retorna versão atual
-- `304 Not Modified` — cliente já está atualizado
-- `404 Not Found` — owner_pk_hash nunca foi publicado
+Responses:
+- `200 OK` — returns current version
+- `304 Not Modified` — client is already up to date
+- `404 Not Found` — owner_pk_hash was never published
 
-**Notas**:
-- Endpoint não exige autenticação — qualquer um que conheça `owner_pk_hash` pode ler. Mas só quem tem Owner-sk pode forjar uma versão assinada. Modelo de "público mas verificável", coerente com `assetlinks.json` ou DNS TXT records.
-- Rate limit por IP + por owner_pk_hash recomendado (mesma postura do relay WS).
+**Notes**:
+- Endpoint requires no authentication — anyone who knows `owner_pk_hash` can read. But only whoever has the Owner-sk can forge a signed version. "Public but verifiable" model, coherent with `assetlinks.json` or DNS TXT records.
+- Rate limit per IP + per owner_pk_hash recommended (same posture as the WS relay).
 
 ---
 
-## Schema SQLite
+## SQLite schema
 
 ```sql
 CREATE TABLE IF NOT EXISTS mesh_versions (
     owner_pk_hash TEXT PRIMARY KEY,
-    owner_pk      BLOB NOT NULL,    -- raw 32 bytes pra evitar re-derivação
+    owner_pk      BLOB NOT NULL,    -- raw 32 bytes to avoid re-derivation
     version       INTEGER NOT NULL,
-    blob          BLOB NOT NULL,    -- bytes JSON canonical
+    blob          BLOB NOT NULL,    -- canonical JSON bytes
     sig           BLOB NOT NULL,    -- 64 bytes Ed25519
     updated_at    INTEGER NOT NULL  -- ms epoch
 );
@@ -201,169 +201,169 @@ CREATE TABLE IF NOT EXISTS mesh_versions (
 CREATE INDEX idx_mesh_updated ON mesh_versions(updated_at);
 ```
 
-Single-table, UPSERT por `owner_pk_hash`. Simples, atômico, suficiente.
+Single table, UPSERT by `owner_pk_hash`. Simple, atomic, sufficient.
 
 ---
 
 ## Waves
 
-### Wave 1 — Relay: SQLite + endpoints HTTP + verify
+### Wave 1 — Relay: SQLite + HTTP endpoints + verify
 
-**Localização**: `relay/src/mesh/`
+**Location**: `relay/src/mesh/`
 
-**Mudanças**:
-- Adicionar dependência `rusqlite` (com bundled SQLite — sem dep externa)
-- Adicionar `sha2` pra computar `owner_pk_hash`
-- `ed25519-dalek` já existe (usado no challenge-response)
-- Novo módulo `mesh/`:
-  - `store.rs` — `MeshStore::new(path)` abre conexão; `upsert(owner_pk_hash, blob, sig, version)`; `get(owner_pk_hash, since)`
-  - `verify.rs` — `verify_blob(blob_bytes, sig, owner_pk) -> Result<MeshHeader, VerifyError>` retornando version + owner_pk extraído
-  - `handler.rs` — handlers HTTP usando o mesmo framework do `/health` (provavelmente `axum` ou `hyper` direto)
-  - `types.rs` — structs `MeshBlob`, `MeshEnvelope`
-- Em `main.rs`: inicializa `MeshStore` + monta endpoints na porta HTTP do relay (mesma do `/health`, ou nova porta — decisão de ops)
-- Migration aplicada idempotentemente no boot
-- Testes em `relay/tests/mesh_test.rs`: post válido → get → post v2 → get retorna v2; post v1 depois de v2 → 409; assinatura inválida → 403; hash não bate → 403
+**Changes**:
+- Add `rusqlite` dependency (with bundled SQLite — no external dep)
+- Add `sha2` to compute `owner_pk_hash`
+- `ed25519-dalek` already exists (used in challenge-response)
+- New `mesh/` module:
+  - `store.rs` — `MeshStore::new(path)` opens a connection; `upsert(owner_pk_hash, blob, sig, version)`; `get(owner_pk_hash, since)`
+  - `verify.rs` — `verify_blob(blob_bytes, sig, owner_pk) -> Result<MeshHeader, VerifyError>` returning extracted version + owner_pk
+  - `handler.rs` — HTTP handlers using the same framework as `/health` (probably `axum` or `hyper` directly)
+  - `types.rs` — `MeshBlob`, `MeshEnvelope` structs
+- In `main.rs`: initializes `MeshStore` + mounts endpoints on the relay's HTTP port (same as `/health`, or a new port — ops decision)
+- Migration applied idempotently at boot
+- Tests in `relay/tests/mesh_test.rs`: valid post → get → post v2 → get returns v2; post v1 after v2 → 409; invalid signature → 403; hash mismatch → 403
 
-**Critério de aceite**:
-- `cargo test` passa cobrindo os caminhos acima
-- `cargo clippy -- -D warnings` passa
-- Endpoint manualmente acessível via `curl` no relay local
+**Acceptance criterion**:
+- `cargo test` passes covering the paths above
+- `cargo clippy -- -D warnings` passes
+- Endpoint manually reachable via `curl` on the local relay
 
-### Wave 2 — App: cliente mesh + publish + consume
+### Wave 2 — App: mesh client + publish + consume
 
-**Localização**: `app/lib/data/mesh/`
+**Location**: `app/lib/data/mesh/`
 
-**Mudanças**:
-- `MeshClient` — HTTP client usando `dio` (já no app); métodos `post(envelope)`, `get(ownerPkHash, since)` retornando `Result<MeshEnvelope, AppException>`
-- `MeshBlob.signWith(ownerSk)` — monta envelope assinado
-- `MeshBlob.verify(ownerPk)` — valida sig
+**Changes**:
+- `MeshClient` — HTTP client using `dio` (already in the app); methods `post(envelope)`, `get(ownerPkHash, since)` returning `Result<MeshEnvelope, AppException>`
+- `MeshBlob.signWith(ownerSk)` — builds the signed envelope
+- `MeshBlob.verify(ownerPk)` — validates sig
 - `MeshSyncService`:
-  - `publish(peers, nicknames)` — busca current version, monta v+1, assina, posta
-  - `pullAndApply()` — busca, valida, atualiza `PairingStorage` local
-  - `startPolling(interval: 60s)` — chama `pullAndApply` periodicamente quando app está em foreground
-  - `pullOnDemand()` — chamado pelo router em momentos chave (boot, reconexão WS, deep link)
-- `PairingStorage`: vira cache local hidratado por `MeshSyncService`. Mutações locais (parear novo Pi, rename, revogar) publicam via `MeshClient`. Falha de rede → fica pendente, retenta no próximo poll.
-- `dependencies.dart`: registra `MeshClient` + `MeshSyncService` no `auto_injector`
-- Boot do app: se `OwnerIdentity.load()` retornou identity **e** `MeshSyncService.pullOnDemand()` retorna não-vazio → home; senão → welcome com "pareie seu primeiro Pi"
+  - `publish(peers, nicknames)` — fetches current version, builds v+1, signs, posts
+  - `pullAndApply()` — fetches, validates, updates local `PairingStorage`
+  - `startPolling(interval: 60s)` — calls `pullAndApply` periodically while the app is in foreground
+  - `pullOnDemand()` — called by the router at key moments (boot, WS reconnect, deep link)
+- `PairingStorage`: becomes a local cache hydrated by `MeshSyncService`. Local mutations (pair a new Pi, rename, revoke) publish via `MeshClient`. Network failure → stays pending, retried on the next poll.
+- `dependencies.dart`: registers `MeshClient` + `MeshSyncService` in `auto_injector`
+- App boot: if `OwnerIdentity.load()` returned an identity **and** `MeshSyncService.pullOnDemand()` returns non-empty → home; otherwise → welcome with "pair your first Pi"
 
-**Critério de aceite**:
-- App reinstalado em iOS 26 device: identidade recupera + peers recupera → home direto
-- Rename de peer reflete em outro device do mesmo Apple ID após ~60s
-- Falha de rede em publish: muda local, fica pendente, retenta no próximo poll
+**Acceptance criterion**:
+- App reinstalled on an iOS 26 device: identity recovers + peers recover → straight to home
+- Peer rename reflects on another device of the same Apple ID after ~60s
+- Network failure on publish: changes locally, stays pending, retried on the next poll
 - `flutter test` + `flutter analyze` zero issues
 
 ### Wave 2D — Pi-extension: multi-channel broadcast (2026-05-23)
 
-Decisão arquitetural fechada nesta sessão: revisar 08-Q2 do registry em direção complementar à Wave 2C. Agora o **pi-extension** passa a suportar **N owners conectados simultaneamente**, todos compartilhando a mesma sessão do agent.
+Architectural decision closed in this session: revise 08-Q2 of the registry in a direction complementary to Wave 2C. Now **pi-extension** supports **N owners connected simultaneously**, all sharing the same agent session.
 
-Razão: usuário não tem requisito de privacidade entre Owners pareados no mesmo Mac. Modelo mental "rede mesh assistindo a sessão" é coerente com a visão PC-mesh. Catch-22 atual ("pra parear novo, precisa stop, mas stop desconecta o atual") fica resolvido.
+Reason: the user has no privacy requirement between Owners paired on the same Mac. The mental model "mesh network watching the session" is coherent with the PC-mesh vision. The current catch-22 ("to pair a new one, you need stop, but stop disconnects the current one") gets resolved.
 
-**Mudanças**:
-- `_appPeerId: string | null` → `_activePeers: Map<string, PeerChannel>` em pi-extension/src/index.ts
-- State machine: `idle` → `started`. Remove estado `paired` (vira métrica derivada `_activePeers.size > 0`)
-- `_cmdPair`: sempre permite gerar QR (sem rejeição quando há outro active)
-- `_cmdList`: mostra status `online/offline` por peer (não mais "active")
-- `_handleSessionSync`: recebe sender channel como parâmetro; responde via channel que mandou (não via singleton)
+**Changes**:
+- `_appPeerId: string | null` → `_activePeers: Map<string, PeerChannel>` in pi-extension/src/index.ts
+- State machine: `idle` → `started`. Removes `paired` state (becomes a derived metric `_activePeers.size > 0`)
+- `_cmdPair`: always allows generating QR (no rejection when there is another active)
+- `_cmdList`: shows `online/offline` status per peer (no longer "active")
+- `_handleSessionSync`: receives sender channel as a parameter; responds via the channel that sent it (not via singleton)
 - Helpers: `broadcastToActive(msg)` + `sendToSpecific(peerId, msg)`
-- Auto-listener: roteia mensagens recebidas pro channel certo via sender peer_id no envelope
-- `_messageBuffer` continua compartilhado (estado da sessão é global, todos os owners veem mesmo histórico)
+- Auto-listener: routes received messages to the right channel via sender peer_id in the envelope
+- `_messageBuffer` stays shared (session state is global, all owners see the same history)
 
-**Trade-offs aceitos explicitamente**:
-- Race em digitação simultânea — agent processa em ordem de chegada
-- Conflito de aprovação — primeiro a aprovar vence
-- Sem indicador de origem nas mensagens (pode adicionar no futuro via metadata opcional se virar dor)
-- Owner offline durante sessão — perde o que aconteceu, mirror cache recupera na reconexão
+**Trade-offs explicitly accepted**:
+- Race on simultaneous typing — agent processes in arrival order
+- Approval conflict — first to approve wins
+- No origin indicator on messages (can be added later via optional metadata if it becomes a pain)
+- Owner offline during a session — misses what happened, mirror cache recovers on reconnect
 
-**Critério de aceite**:
-- Dois Owners diferentes pareados, ambos conectados simultâneo
-- Pi-ext envia `agent_chunk` → ambos os apps renderizam paralelo
-- Owner novo conecta → recebe history completo via session_sync
-- `/remote-pi pair` gera QR mesmo se já tem owner conectado
-- `/remote-pi revoke <id>` desativa só aquele owner; resto continua
-- Testes cobrem broadcast multi-channel + sender-routing do session_sync
+**Acceptance criterion**:
+- Two different Owners paired, both connected simultaneously
+- Pi-ext sends `agent_chunk` → both apps render in parallel
+- New Owner connects → receives full history via session_sync
+- `/remote-pi pair` generates QR even if an owner is already connected
+- `/remote-pi revoke <id>` deactivates only that owner; the rest continues
+- Tests cover multi-channel broadcast + session_sync sender-routing
 
 ---
 
 ### Wave 3 — Pi-extension: self-revoke
 
-**Localização**: `pi-extension/src/mesh/`
+**Location**: `pi-extension/src/mesh/`
 
-**Mudanças**:
-- `MeshClient` (TypeScript) — fetch HTTP, verificação Ed25519 com `@noble/ed25519`
-- `SelfRevoke` — polling periódico (60s) pra cada Owner que conhece (lê do `peers.json` o set de `owner_pk` distintos). Se ele próprio (`my_pubkey`) não está mais em `members` daquele Owner → revoga aquele pareamento local + desconecta
-- Integração no bootstrap do pi-ext: inicia poll após conexão WS estabelecida
-- Tratamento de 404: Owner nunca publicou mesh → assume "tudo OK por enquanto", continua. Owner pode nunca publicar se for cliente velho — backward-compat preservada
+**Changes**:
+- `MeshClient` (TypeScript) — HTTP fetch, Ed25519 verification with `@noble/ed25519`
+- `SelfRevoke` — periodic polling (60s) for each Owner it knows about (reads from `peers.json` the set of distinct `owner_pk`s). If it itself (`my_pubkey`) is no longer in `members` of that Owner → revokes that local pairing + disconnects
+- Integration into pi-ext bootstrap: starts poll after WS connection is established
+- 404 handling: Owner never published mesh → assumes "all OK for now", continues. Owner may never publish if it's an old client — backward-compat preserved
 
-**Critério de aceite**:
-- Pi-ext rodando, app revoga via outro device do mesmo Owner → pi-ext detecta em ≤60s e desconecta
-- Pi-ext continua funcionando se Owner nunca publicou mesh_versions (cliente velho)
-- `pnpm test` cobre verify + self-revoke logic
+**Acceptance criterion**:
+- Pi-ext running, app revokes via another device of the same Owner → pi-ext detects in ≤60s and disconnects
+- Pi-ext keeps working if the Owner never published mesh_versions (old client)
+- `pnpm test` covers verify + self-revoke logic
 
-### Wave 4 — Roundtrip end-to-end
+### Wave 4 — End-to-end roundtrip
 
-**Cenário**:
-1. iPhone pareia Pi-A e Pi-B; nicknames "Mac trabalho" e "Mac casa"
-2. App publica mesh_versions v3 (depois de pares e renames)
-3. iPad mesmo Apple ID instala app → identidade desce via iCloud → `pullOnDemand` busca mesh → vê 2 peers → home conectado direto
-4. iPhone revoga Pi-A → publica v4
-5. iPad (em foreground): próximo poll (≤60s) detecta v4 → remove Pi-A do local
-6. Pi-A (offline durante revoke): quando volta, próximo poll detecta que saiu de `members` → self-revoke + desconecta
+**Scenario**:
+1. iPhone pairs Pi-A and Pi-B; nicknames "Work Mac" and "Home Mac"
+2. App publishes mesh_versions v3 (after pairs and renames)
+3. iPad with the same Apple ID installs app → identity comes down via iCloud → `pullOnDemand` fetches mesh → sees 2 peers → straight to connected home
+4. iPhone revokes Pi-A → publishes v4
+5. iPad (in foreground): next poll (≤60s) detects v4 → removes Pi-A locally
+6. Pi-A (offline during revoke): when it comes back, next poll detects it left `members` → self-revoke + disconnect
 
-**Critério de aceite**:
-- Cenário acima roda end-to-end sem ação manual extra além das esperadas
-- Trade-off LWW documentado se houver edição concorrente
+**Acceptance criterion**:
+- The scenario above runs end-to-end without extra manual action beyond the expected ones
+- LWW trade-off documented if there is concurrent editing
 
 ---
 
 ## Definition of Done
 
 ### Wave 1 — Relay
-- [ ] Migration SQLite aplicada no boot
-- [ ] POST /mesh com validação Ed25519 + monotonic version
-- [ ] GET /mesh com filtro `since`
-- [ ] Testes de integração cobrem todos os códigos de status
-- [ ] `00-decisions.md` atualizado: "Relay stateless" ganha strikethrough com referência a este plano
+- [ ] SQLite migration applied at boot
+- [ ] POST /mesh with Ed25519 validation + monotonic version
+- [ ] GET /mesh with `since` filter
+- [ ] Integration tests cover all status codes
+- [ ] `00-decisions.md` updated: "Relay stateless" gets strikethrough referencing this plan
 
 ### Wave 2 — App
-- [ ] `MeshClient` + `MeshSyncService` implementados
-- [ ] Boot busca mesh antes de decidir welcome vs home
-- [ ] Mutações locais (par/revoke/rename) publicam automaticamente
-- [ ] Polling 60s em foreground
-- [ ] Reinstalei app + identidade voltou → peers voltam → home direto
+- [ ] `MeshClient` + `MeshSyncService` implemented
+- [ ] Boot fetches mesh before deciding welcome vs home
+- [ ] Local mutations (pair/revoke/rename) publish automatically
+- [ ] 60s polling in foreground
+- [ ] Reinstalled app + identity came back → peers come back → straight to home
 
 ### Wave 3 — Pi-extension
-- [ ] Cliente mesh + self-revoke implementados
-- [ ] Pi-ext sai gracefully ao detectar revogação
-- [ ] Backward-compat com Owners sem mesh_versions preservada
+- [ ] Mesh client + self-revoke implemented
+- [ ] Pi-ext exits gracefully upon detecting revocation
+- [ ] Backward-compat with Owners without mesh_versions preserved
 
 ### Wave 4 — Roundtrip
-- [ ] Cenário end-to-end valida em devices físicos
-- [ ] Documentado no app: "sua lista de Pis sincroniza via relay"
-- [ ] memory `project-vision-pc-mesh` atualizada: mesh_versions deixa de ser roadmap, vira fundação
+- [ ] End-to-end scenario validates on physical devices
+- [ ] Documented in the app: "your Pi list syncs via relay"
+- [ ] memory `project-vision-pc-mesh` updated: mesh_versions stops being roadmap, becomes foundation
 
 ---
 
-## Trade-offs explícitos
+## Explicit trade-offs
 
-- **Relay deixa de ser stateless.** Vira "neutro stateful" — não decide, só armazena assinado. Decisão "Relay stateless" do registry passa por strikethrough.
-- **Topology social visível pro operador do relay.** Quem é dono de quais Pis + nicknames em claro. Mitigação: self-hosting. Variante "blob cifrado" fica como `plan/27` se demanda.
-- **LWW pode perder edições concorrentes** silenciosamente. Aceito por simplicidade. Cenário raro em prática (dois devices editando exatamente o mesmo segundo).
-- **Polling em vez de push**. ~60s de latência pra propagação. Aceitável pro caso de uso. Push via WebSocket fica como otimização futura.
-- **404 quando Owner nunca publicou**: backward-compat com clientes velhos. Pi-ext não trava — só não tem mesh pra consultar.
-
----
-
-## Não-objetivos
-
-- **Sem suporte a múltiplos Owners por Pi.** Cada Pi pode estar pareado com 1 Owner (modelo de identidade do plan/23). Multi-tenancy fica fora.
-- **Sem histórico de versões.** Só a última versão fica no banco. Audit log é roadmap separado se virar requisito.
-- **Sem cifrar blob.** Plaintext signed. Variante cifrada fica como evolução.
-- **Sem rate limiting estruturado no MVP.** Confia na postura geral do relay. Vale revisitar quando lançar publicamente.
+- **Relay stops being stateless.** Becomes "neutrally stateful" — it doesn't decide, only stores signed data. The registry's "Relay stateless" decision goes through strikethrough.
+- **Social topology visible to the relay operator.** Who owns which Pis + nicknames in the clear. Mitigation: self-hosting. The "encrypted blob" variant stays as `plan/27` if demand appears.
+- **LWW can silently lose concurrent edits.** Accepted for simplicity. Rare scenario in practice (two devices editing exactly the same second).
+- **Polling instead of push.** ~60s of latency for propagation. Acceptable for the use case. Push via WebSocket stays as a future optimization.
+- **404 when the Owner never published**: backward-compat with old clients. Pi-ext doesn't block — it just has no mesh to consult.
 
 ---
 
-## Próximos planos
+## Non-goals
 
-- **`plan/25-pc-mesh-bootstrap.md`** — usar a primitiva `mesh_versions` pra autorizar PCs novos no mesh PC-to-PC. Celular assina entrada do PC novo na membership; outros PCs reconhecem via Owner-sig. WebRTC ou QUIC pra transporte P2P.
-- **`plan/26-android-live-sync.md`** (opcional) — `MeshSyncService` no Android passa a usar Drive App Folder em vez de polling no relay pra latência menor de sync móvel-móvel.
-- **`plan/27-mesh-encryption.md`** (opcional) — se topology social no relay virar problema, mover pra blob cifrado opaco com chave derivada da Owner-sk.
+- **No support for multiple Owners per Pi.** Each Pi can be paired with 1 Owner (identity model of plan/23). Multi-tenancy is out of scope.
+- **No version history.** Only the last version stays in the database. An audit log is separate roadmap if it becomes a requirement.
+- **No blob encryption.** Plaintext signed. The encrypted variant stays as an evolution.
+- **No structured rate limiting in the MVP.** Trusts the relay's overall posture. Worth revisiting when launching publicly.
+
+---
+
+## Next plans
+
+- **`plan/25-pc-mesh-bootstrap.md`** — use the `mesh_versions` primitive to authorize new PCs on the PC-to-PC mesh. The phone signs the new PC's entry in the membership; other PCs recognize it via Owner-sig. WebRTC or QUIC for P2P transport.
+- **`plan/26-android-live-sync.md`** (optional) — `MeshSyncService` on Android starts using Drive App Folder instead of polling on the relay for lower mobile-to-mobile sync latency.
+- **`plan/27-mesh-encryption.md`** (optional) — if social topology on the relay becomes a problem, move to an opaque encrypted blob with a key derived from the Owner-sk.

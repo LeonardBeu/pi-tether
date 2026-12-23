@@ -1,102 +1,102 @@
-# Plano 08 — Revoke + Multi-pairing
+# Plan 08 — Revoke + Multi-pairing
 
-## Contexto
+## Context
 
-Pós-rollback E2E (plano 06) o MVP roda 1 pareamento = 1 sessão. Mas:
+After the E2E rollback (plan 06) the MVP runs 1 pairing = 1 session. But:
 
-- `/remote-pi revoke` é stub explícito ("not implemented in MVP. Remove from
-  peers.json manually") — UX hostil.
-- App `SettingsViewModel` JÁ tem `revoke()` que apaga local, mas a UI mostra
-  apenas `peers.first` (`SettingsReady{peer}`) — invisível pra usuário com
-  múltiplos pareamentos.
-- `ConnectionManager.boot()` carrega `peers.first` — não há switcher, mesmo
-  com N entradas em storage.
-- Decisão antiga (`00-decisions.md`): "Lifetime do pareamento: até alguém
-  revogar. Comando `/remote-pi revoke <nome>` (não no MVP, mas previsto)" +
-  "Trabalho paralelo emerge da arquitetura: N Pi processes pareados = N
-  sessões no app". Esse plano honra ambas.
+- `/remote-pi revoke` is an explicit stub ("not implemented in MVP. Remove from
+  peers.json manually") — hostile UX.
+- App `SettingsViewModel` ALREADY has `revoke()` that deletes locally, but the UI shows
+  only `peers.first` (`SettingsReady{peer}`) — invisible to a user with
+  multiple pairings.
+- `ConnectionManager.boot()` loads `peers.first` — there is no switcher, even
+  with N entries in storage.
+- Old decision (`00-decisions.md`): "Pairing lifetime: until someone
+  revokes. Command `/remote-pi revoke <name>` (not in the MVP, but anticipated)" +
+  "Parallel work emerges from the architecture: N paired Pi processes = N
+  sessions in the app". This plan honors both.
 
-Storage dos 2 lados **já suporta N peers** (arrays). É só faltar UX e
-slash command do lado Pi.
-
----
-
-## Perguntas em aberto
-
-Antes de despachar, fechar Q1–Q5. Decisões propostas em **negrito**;
-mude se discordar.
-
-### Q1 — Multi-pareamento no app
-
-App pode ter N Pis pareados simultaneamente?
-
-- **A) Sim** (lista em Settings, switcher rápido entre sessões ativas) — proposta
-- B) Não (1 só, novo QR substitui anterior) — mais simples mas perde "trabalho paralelo"
-
-> Recomendo A. Já é o modelo conceitual do `00-decisions.md` ("trabalho
-> paralelo emerge da arquitetura: N Pi = N sessões").
-
-### Q2 — Multi-device no Pi
-
-1 Pi pode ter N devices (iPhone + iPad + outro celular) **conectados
-simultaneamente**?
-
-- A) Sim, broadcast (mensagens vão pra todos os devices ativos)
-- B) Sim, mas só 1 ativo por vez (paired ↔ idle nos outros)
-- **C) Não conectado simultaneamente — só 1 device pode estar `paired` no Pi a qualquer momento**; outros pareados ficam dormentes em `peers.json` — proposta
-
-> Recomendo C. Modelo A exige broadcast/fan-out; B exige negociação de
-> "device ativo". Ambos complicam a state machine `idle/started/paired`.
-> C é o status quo (`_peerChannel` é singleton) + storage já permite
-> múltiplos peers conhecidos — basta "primeiro chega, primeiro pareia"
-> com troca por desconexão.
-
-### Q3 — Comando de revoke do Pi
-
-Sintaxe pra `/remote-pi revoke`?
-
-- A) Por nome (`/remote-pi revoke "iPhone do Jacob"`) — frágil com aspas
-- **B) Por epk-shortid (`/remote-pi revoke aB12CD34`)** + tab completion lista as shortids existentes — proposta
-- C) Por índice (`/remote-pi revoke 0`) — frágil quando lista muda
-
-> Recomendo B. shortid (primeiros 8 chars do epk base64) já é o que aparece
-> em `_cmdList`/logs. Tab completion enumera os existentes — sem precisar
-> digitar nome com espaços.
-
-### Q4 — UX de revoke no app
-
-- **A) Swipe-to-delete na lista + modal de confirmação ("Revogar X?")** — proposta
-- B) Bulk select com checkbox
-- C) Apenas botão "Revogar tudo"
-
-> Recomendo A. iOS/Android conventional. Modal explica que reconectar
-> precisa de novo QR.
-
-### Q5 — Sinalização cross-side
-
-Quando app revoga, o Pi precisa saber **imediatamente**?
-
-- A) Sim — app envia inner `revoke_pair` ao Pi antes de apagar local
-- **B) Não — propagação implícita: próxima reconexão do device revogado cai em `error{unknown_peer}`** — proposta (status quo)
-
-> Recomendo B. Mantém princípio antigo ("sem propagação remota, cada lado
-> limpa o seu"). Adicionar `revoke_pair` no inner exige round-trip + reply
-> com timeout, complicação que não paga. UX no app: avisar
-> "Pareamento revogado neste dispositivo. O Mac ainda confia até alguém
-> rodar `/remote-pi revoke <id>` lá."
+Storage on the 2 sides **already supports N peers** (arrays). It's only missing UX and
+a Pi-side slash command.
 
 ---
 
-## Estrutura esperada (assumindo respostas propostas)
+## Open questions
 
-### Inner envelope (sem mudanças)
+Before dispatching, close Q1–Q5. Proposed decisions in **bold**;
+change if you disagree.
 
-Plano 08 **não toca em `protocol.md`** — todos os fluxos cabem nos tipos
-existentes. `unknown_peer` (já documentado) sinaliza pareamento desfeito.
+### Q1 — Multi-pairing in the app
 
-### App — UI nova em `lib/ui/settings/`
+Can the app have N Pis paired simultaneously?
 
-Settings hoje mostra 1 peer só. Reformatar pra lista.
+- **A) Yes** (list in Settings, quick switcher between active sessions) — proposed
+- B) No (just 1, a new QR replaces the previous) — simpler but loses "parallel work"
+
+> I recommend A. It's already the conceptual model of `00-decisions.md` ("parallel
+> work emerges from the architecture: N Pi = N sessions").
+
+### Q2 — Multi-device on the Pi
+
+Can 1 Pi have N devices (iPhone + iPad + another phone) **connected
+simultaneously**?
+
+- A) Yes, broadcast (messages go to all active devices)
+- B) Yes, but only 1 active at a time (paired ↔ idle on the others)
+- **C) Not connected simultaneously — only 1 device can be `paired` on the Pi at any moment**; other paired devices stay dormant in `peers.json` — proposed
+
+> I recommend C. Model A requires broadcast/fan-out; B requires "active
+> device" negotiation. Both complicate the `idle/started/paired` state machine.
+> C is the status quo (`_peerChannel` is a singleton) + storage already allows
+> multiple known peers — just "first come, first pairs"
+> with switching by disconnection.
+
+### Q3 — Pi revoke command
+
+Syntax for `/remote-pi revoke`?
+
+- A) By name (`/remote-pi revoke "iPhone do Jacob"`) — fragile with quotes
+- **B) By epk-shortid (`/remote-pi revoke aB12CD34`)** + tab completion listing existing shortids — proposed
+- C) By index (`/remote-pi revoke 0`) — fragile when the list changes
+
+> I recommend B. shortid (first 8 chars of the base64 epk) is already what appears
+> in `_cmdList`/logs. Tab completion enumerates the existing ones — no need to
+> type a name with spaces.
+
+### Q4 — Revoke UX in the app
+
+- **A) Swipe-to-delete in the list + confirmation modal ("Revoke X?")** — proposed
+- B) Bulk select with checkbox
+- C) Just a "Revoke all" button
+
+> I recommend A. iOS/Android conventional. The modal explains that reconnecting
+> needs a new QR.
+
+### Q5 — Cross-side signalling
+
+When the app revokes, does the Pi need to know **immediately**?
+
+- A) Yes — app sends inner `revoke_pair` to the Pi before deleting locally
+- **B) No — implicit propagation: the next reconnection of the revoked device falls into `error{unknown_peer}`** — proposed (status quo)
+
+> I recommend B. Keeps the old principle ("no remote propagation, each side
+> cleans its own"). Adding `revoke_pair` to the inner requires a round-trip + reply
+> with timeout, a complication that doesn't pay off. UX in the app: warn
+> "Pairing revoked on this device. The Mac still trusts it until someone
+> runs `/remote-pi revoke <id>` there."
+
+---
+
+## Expected structure (assuming the proposed answers)
+
+### Inner envelope (no changes)
+
+Plan 08 **does not touch `protocol.md`** — all flows fit in the existing
+types. `unknown_peer` (already documented) signals an undone pairing.
+
+### App — new UI in `lib/ui/settings/`
+
+Settings today shows just 1 peer. Reformat to a list.
 
 ```
 ui/settings/
@@ -111,11 +111,11 @@ ui/settings/
     └── revoke_confirm_dialog.dart    # modal
 ```
 
-`SettingsReady` vira `SettingsList{ peers: List<PeerRecord>, activeEpk: String? }`.
-`activeEpk` é o peer atualmente no `ConnectionManager`. A UI marca esse com
-ícone "ativo" e oferece "Switch" nos outros.
+`SettingsReady` becomes `SettingsList{ peers: List<PeerRecord>, activeEpk: String? }`.
+`activeEpk` is the peer currently in the `ConnectionManager`. The UI marks this one with
+an "active" icon and offers "Switch" on the others.
 
-### App — `ConnectionManager` ganha `switchTo`
+### App — `ConnectionManager` gains `switchTo`
 
 ```dart
 Future<void> switchTo(PeerRecord peer) async {
@@ -124,10 +124,10 @@ Future<void> switchTo(PeerRecord peer) async {
 }
 ```
 
-Trivial — `_connect` já existe; `switchTo` é só sequência. Storage
-mantém ordem (peer mais recente primeiro, ou ordenação custom).
+Trivial — `_connect` already exists; `switchTo` is just a sequence. Storage
+keeps order (most recent peer first, or custom ordering).
 
-### App — fluxo de revoke
+### App — revoke flow
 
 ```
 SettingsList → swipe peer → modal "Revogar X?" 
@@ -141,7 +141,7 @@ SettingsList → swipe peer → modal "Revogar X?"
 
 ### Pi-extension — `/remote-pi revoke <shortid>`
 
-Implementar `_cmdRevoke`:
+Implement `_cmdRevoke`:
 
 ```typescript
 async function _cmdRevoke(arg: string, ctx) {
@@ -178,66 +178,66 @@ getArgumentCompletions: async (prefix) => {
 }
 ```
 
-### Pi-extension — `unknown_peer` no `routeClientMessage`
+### Pi-extension — `unknown_peer` in `routeClientMessage`
 
-Hoje `routeClientMessage` é chamado **somente quando peer está paired**.
-Se um device revogado tentar reconectar, ele cai no auto-listener com
-peer desconhecido → ignorado silenciosamente (status quo correto).
+Today `routeClientMessage` is called **only when the peer is paired**.
+If a revoked device tries to reconnect, it falls into the auto-listener with
+an unknown peer → silently ignored (correct status quo).
 
-Mas se o Pi REVOGOU enquanto o device estava paired e a mensagem já
-está em flight: o `_goIdle` desconecta o canal antes da mensagem chegar
-no `routeClientMessage`. Idempotente.
+But if the Pi REVOKED while the device was paired and the message is already
+in flight: `_goIdle` disconnects the channel before the message reaches
+`routeClientMessage`. Idempotent.
 
-**Não há mudança no `protocol.md`.** Comportamento esperado pós-revoke:
-- App revoga → próxima reconnect rejeitada com `unknown_peer` (já
-  implementado no plano 06, basta UI tratar)
-- Pi revoga → device cai pra offline. Próxima reconnect também
+**No change in `protocol.md`.** Expected post-revoke behavior:
+- App revokes → next reconnect rejected with `unknown_peer` (already
+  implemented in plan 06, just the UI needs to handle it)
+- Pi revokes → device drops to offline. Next reconnect also
   `unknown_peer`.
 
 ---
 
-## Passos com critério de aceite
+## Steps with acceptance criteria
 
-### Wave 0 — Decisões (orquestrador-only)
+### Wave 0 — Decisions (orchestrator-only)
 
-- [x] Fechar Q1–Q5 acima com o usuário (A-C-B-A-B em 2026-05-19)
-- [x] Atualizar `plan/00-decisions.md` registrando Q1–Q5 fechadas
-- [x] (sem mudança em contracts)
+- [x] Close Q1–Q5 above with the user (A-C-B-A-B on 2026-05-19)
+- [x] Update `plan/00-decisions.md` registering Q1–Q5 as closed
+- [x] (no change in contracts)
 
-### Wave 1 — Subprojetos em paralelo
+### Wave 1 — Subprojects in parallel
 
 #### W1.A — pi-extension
-- [x] Implementar `_cmdRevoke` real (validação de shortid, dedup, ambiguidade, idle se revogar peer ativo)
-- [x] Tab completion enumerando shortids existentes
-- [x] Atualizar `_cmdList` pra mostrar shortid + nome + "(active)" se paired com aquele peer
-- [x] Testes: revoke shortid válido / inválido / ambíguo / do peer ativo (deve ir pra idle) — 6 testes novos
-- [x] Atualizar descrição do `registerCommand("remote-pi revoke", ...)` (tirar "TODO")
-- [x] `pnpm typecheck && pnpm build && pnpm test` verde (55 tests)
+- [x] Implement real `_cmdRevoke` (shortid validation, dedup, ambiguity, idle if revoking the active peer)
+- [x] Tab completion enumerating existing shortids
+- [x] Update `_cmdList` to show shortid + name + "(active)" if paired with that peer
+- [x] Tests: valid / invalid / ambiguous shortid revoke / active peer revoke (must go idle) — 6 new tests
+- [x] Update the description of `registerCommand("remote-pi revoke", ...)` (remove "TODO")
+- [x] `pnpm typecheck && pnpm build && pnpm test` green (55 tests)
 
 #### W1.B — app
-- [x] Refatorar `SettingsState`: `SettingsList{peers, activeEpk}` em vez de `SettingsReady{peer}`
-- [x] Refatorar `SettingsViewModel`: `load()`, `revoke(epk)`, `switchTo(epk)`
-- [x] Adicionar `ConnectionManager.switchTo(peer)`
-- [x] Refatorar `SettingsPage` pra lista com swipe + modal de confirmação
-- [x] Botão "Pair new" no AppBar da Settings → navega pra `/pair`
-- [x] Tratamento de `error{code: unknown_peer}` em `SessionRepository`: emite evento que o ChatPage usa pra banner
-- [x] `flutter analyze && flutter test` verde (72 tests)
-- [x] Cobertura de teste: lista com N peers, switch entre eles, revoke do ativo desconecta, revoke do inativo só apaga
+- [x] Refactor `SettingsState`: `SettingsList{peers, activeEpk}` instead of `SettingsReady{peer}`
+- [x] Refactor `SettingsViewModel`: `load()`, `revoke(epk)`, `switchTo(epk)`
+- [x] Add `ConnectionManager.switchTo(peer)`
+- [x] Refactor `SettingsPage` to a list with swipe + confirmation modal
+- [x] "Pair new" button in the Settings AppBar → navigates to `/pair`
+- [x] Handling of `error{code: unknown_peer}` in `SessionRepository`: emits an event the ChatPage uses for a banner
+- [x] `flutter analyze && flutter test` green (72 tests)
+- [x] Test coverage: list with N peers, switch between them, revoking the active one disconnects, revoking the inactive one only deletes
 
 #### W1.C — relay
-- [x] **Sem mudança.** Confirme: smoke test (`cargo test`) continua verde (10 tests).
+- [x] **No change.** Confirm: smoke test (`cargo test`) still green (10 tests).
 
-#### W1.D — app: Home screen + nova navegação (adicionada 2026-05-19)
+#### W1.D — app: Home screen + new navigation (added 2026-05-19)
 
-**Motivação**: hoje `/boot` redireciona pra `/chat` se há peer salvo. Com
-multi-pairing, isso é confuso — qual dos N peers vira o chat? UX correta
-é uma **home** (lista de sessões, estilo WhatsApp) que serve como ponto
-de entrada, com tap pra abrir a sessão e botão `+` pra parear novos.
+**Motivation**: today `/boot` redirects to `/chat` if there's a saved peer. With
+multi-pairing, that's confusing — which of the N peers becomes the chat? The correct
+UX is a **home** (session list, WhatsApp-style) serving as the entry
+point, with tap to open the session and a `+` button to pair new ones.
 
-Settings continua existindo, mas vira tela secundária acessível via menu
-da home (com foco em revoke/admin).
+Settings keeps existing, but becomes a secondary screen accessible via the home
+menu (focused on revoke/admin).
 
-##### Mudanças de rota
+##### Route changes
 
 ```
 ANTES                          DEPOIS
@@ -249,13 +249,13 @@ ANTES                          DEPOIS
 ```
 
 Redirect:
-- `/boot` → `/home` (se há ≥1 peer) ou `/pair` (se nenhum)
-- `/home`: tap em peer → `switchTo(peer)` + `context.go('/chat')`
-- `/home`: botão `+` no AppBar → `context.go('/pair')`
-- `/home`: menu (3 pontos) → `Settings` → `context.go('/settings')`
-- `/chat`: AppBar com botão back → `context.go('/home')`
+- `/boot` → `/home` (if there's ≥1 peer) or `/pair` (if none)
+- `/home`: tap on a peer → `switchTo(peer)` + `context.go('/chat')`
+- `/home`: `+` button in the AppBar → `context.go('/pair')`
+- `/home`: menu (3 dots) → `Settings` → `context.go('/settings')`
+- `/chat`: AppBar with back button → `context.go('/home')`
 
-##### Nova feature `lib/ui/home/`
+##### New feature `lib/ui/home/`
 
 ```
 lib/ui/home/
@@ -269,14 +269,14 @@ lib/ui/home/
     └── session_tile.dart             # avatar + name + status dot + last activity
 ```
 
-`HomeState.List` é parecido com `SettingsList` mas com **diferenças semânticas**:
+`HomeState.List` is similar to `SettingsList` but with **semantic differences**:
 
-- `statusByEpk`: `Map<String, PeerOnlineStatus>` (online/offline/retrying) — pra
-  mostrar dot verde/cinza/amarelo no tile (vem de `ConnectionManager` testando
-  cada peer? Ou só do ativo? **Recomendação: só do ativo** — outros ficam "offline"
-  por default, MVP). Mais info abaixo.
-- Sem swipe-to-delete (revoke fica na Settings — home foca em conversar)
-- Tile maior, mais visual; avatar circular (inicial do nome ou ícone)
+- `statusByEpk`: `Map<String, PeerOnlineStatus>` (online/offline/retrying) — to
+  show a green/gray/yellow dot on the tile (comes from `ConnectionManager` testing
+  each peer? Or only the active one? **Recommendation: only the active one** — others stay "offline"
+  by default, MVP). More info below.
+- No swipe-to-delete (revoke stays in Settings — home focuses on chatting)
+- Bigger, more visual tile; circular avatar (initial of the name or an icon)
 
 ##### `HomeViewModel`
 
@@ -299,97 +299,97 @@ class HomeViewModel extends ViewModel<HomeState> {
 }
 ```
 
-##### Status dot por peer — MVP simples
+##### Status dot per peer — simple MVP
 
-- Peer ativo: status real do `ConnectionManager` (online/retrying/offline)
-- Peers inativos: sempre "offline" (cinza)
-- **Não** vamos abrir conexões em paralelo só pra colorir os tiles — desperdício
-  de bateria. Se o user quer ver se um peer está online, basta tocar nele
-  (vira ativo, conecta, status atualiza).
+- Active peer: real status from the `ConnectionManager` (online/retrying/offline)
+- Inactive peers: always "offline" (gray)
+- We will **not** open parallel connections just to color the tiles — it's a waste
+  of battery. If the user wants to see whether a peer is online, they can just tap it
+  (it becomes active, connects, status updates).
 
-##### Botão `+` e onboarding
+##### `+` button and onboarding
 
-- AppBar trailing: ícone `+` → `/pair`
-- Quando `HomeState.NoPeer` (todos revogados ou primeira vez): card central com
-  CTA "Escanear QR" + ícone (mesma UX do empty state da Settings hoje)
+- AppBar trailing: `+` icon → `/pair`
+- When `HomeState.NoPeer` (all revoked or first time): central card with
+  CTA "Scan QR" + icon (same UX as the Settings empty state today)
 
-##### Routing e injeção
+##### Routing and injection
 
-- Atualizar `lib/routing/app_router.dart`: adicionar rota `/home`, mudar redirect
-- Adicionar `_injector.addViewModel<HomeViewModel>(HomeViewModel.new)` em `config/dependencies.dart`
-- Adicionar `ViewmodelProvider<HomeViewModel>()` no `MultiProvider` da rota `/home`
-- Atualizar `/chat`: AppBar com botão back → `/home` (em vez de pop)
-- Atualizar `PairingViewModel`: após `pair_ok`, navegar pra `/home` (em vez de `/chat` direto) — usuário escolhe se quer abrir a sessão imediatamente ou ver lista
+- Update `lib/routing/app_router.dart`: add `/home` route, change redirect
+- Add `_injector.addViewModel<HomeViewModel>(HomeViewModel.new)` in `config/dependencies.dart`
+- Add `ViewmodelProvider<HomeViewModel>()` in the `MultiProvider` of the `/home` route
+- Update `/chat`: AppBar with back button → `/home` (instead of pop)
+- Update `PairingViewModel`: after `pair_ok`, navigate to `/home` (instead of `/chat` directly) — the user chooses whether to open the session immediately or see the list
 
-##### Tarefas W1.D
+##### W1.D tasks
 
-- [x] Criar `lib/ui/home/` com states/viewmodels/widgets/page
-- [x] `HomeViewModel.openSession(epk)` chamando `ConnectionManager.switchTo`
-- [x] `SessionTile` com avatar (inicial), nome, sessionName secundário, dot de status
-- [x] Atualizar `lib/routing/app_router.dart`: nova rota `/home`, redirect mudado
-- [x] Atualizar `config/dependencies.dart` injetando `HomeViewModel`
-- [x] `ChatPage` AppBar: botão back navega pra `/home`
-- [x] `PairingViewModel` (ou `PairingPage`): após `pair_ok`, redireciona pra `/home`
-- [x] Menu da Home (3-dots) com item "Settings" → `/settings`
-- [x] Testes: `test/ui/home/home_viewmodel_test.dart` — load, openSession (chama switchTo), refresh on status stream (6 tests)
-- [x] `flutter analyze && flutter test` verde (78 tests)
-- [x] Fix dívida conhecida: back do `/settings` faz `context.pop()` mas a rota é alcançada via `context.go`, então pilha vazia → splash. Trocar pra `context.go('/home')`
+- [x] Create `lib/ui/home/` with states/viewmodels/widgets/page
+- [x] `HomeViewModel.openSession(epk)` calling `ConnectionManager.switchTo`
+- [x] `SessionTile` with avatar (initial), name, secondary sessionName, status dot
+- [x] Update `lib/routing/app_router.dart`: new `/home` route, redirect changed
+- [x] Update `config/dependencies.dart` injecting `HomeViewModel`
+- [x] `ChatPage` AppBar: back button navigates to `/home`
+- [x] `PairingViewModel` (or `PairingPage`): after `pair_ok`, redirects to `/home`
+- [x] Home menu (3-dots) with "Settings" item → `/settings`
+- [x] Tests: `test/ui/home/home_viewmodel_test.dart` — load, openSession (calls switchTo), refresh on status stream (6 tests)
+- [x] `flutter analyze && flutter test` green (78 tests)
+- [x] Known debt fix: back from `/settings` does `context.pop()` but the route is reached via `context.go`, so the stack is empty → splash. Swap to `context.go('/home')`
 
-### Wave 2 — Roundtrip manual multi-pairing
+### Wave 2 — Manual multi-pairing roundtrip
 
-**Pré-requisito**: W1.A, W1.B, W1.C e **W1.D** mergeadas + apps reiniciados.
+**Prerequisite**: W1.A, W1.B, W1.C and **W1.D** merged + apps restarted.
 
-- [ ] Boot fresh: app abre direto em `/home` com lista de peers (não `/chat`)
-- [ ] Tap em peer ativo → vai pra `/chat` daquele peer
-- [ ] AppBar do `/chat` tem botão back que volta pra `/home`
-- [ ] Tap no `+` na `/home` → vai pra `/pair`
-- [ ] Após pareamento bem-sucedido, redireciona pra `/home` (não direto pro chat)
-- [ ] Parear app com Pi A (cwd_a)
-- [ ] Encerrar `/remote-pi stop` em A, abrir Pi B em cwd_b, parear
-- [ ] `/home` mostra 2 peers; Pi B ativo (dot verde)
-- [ ] Tap em Pi A → switchTo → /chat de Pi A (dot verde migra)
-- [ ] Voltar pra `/home` → menu 3-dots → Settings
-- [ ] Settings (já refeita em W1.B): swipe Pi A → modal → revogar → lista vazia? Não — só sobra Pi B
-- [ ] Voltar pra `/home`: agora só Pi B
-- [ ] No Pi B: `/remote-pi list` mostra o app (com `(active)`)
-- [ ] No Pi B: `/remote-pi revoke <shortid>` → app recebe error{unknown_peer} → banner no /chat
+- [ ] Fresh boot: app opens straight at `/home` with the peer list (not `/chat`)
+- [ ] Tap on active peer → goes to `/chat` of that peer
+- [ ] AppBar of `/chat` has a back button that returns to `/home`
+- [ ] Tap on `+` at `/home` → goes to `/pair`
+- [ ] After successful pairing, redirects to `/home` (not straight to the chat)
+- [ ] Pair app with Pi A (cwd_a)
+- [ ] Stop `/remote-pi stop` on A, open Pi B in cwd_b, pair
+- [ ] `/home` shows 2 peers; Pi B active (green dot)
+- [ ] Tap on Pi A → switchTo → /chat of Pi A (green dot migrates)
+- [ ] Go back to `/home` → 3-dots menu → Settings
+- [ ] Settings (already redone in W1.B): swipe Pi A → modal → revoke → empty list? No — only Pi B is left
+- [ ] Go back to `/home`: now only Pi B
+- [ ] On Pi B: `/remote-pi list` shows the app (with `(active)`)
+- [ ] On Pi B: `/remote-pi revoke <shortid>` → app receives error{unknown_peer} → banner on /chat
 
 ### Wave 3 — Polish
 
-- [ ] Decisão fechada em `00-decisions.md` (mover Q1–Q5 pra "fechadas")
-- [ ] Atualizar `README.md`: parágrafo "Multi-pareamento" descrevendo modelo
-- [ ] Commit cobrindo plano 08
+- [ ] Decision closed in `00-decisions.md` (move Q1–Q5 to "closed")
+- [ ] Update `README.md`: "Multi-pairing" paragraph describing the model
+- [ ] Commit covering plan 08
 
 ---
 
 ## Definition of Done
 
-- [x] Q1–Q5 fechadas
-- [x] W1.A pi-ext: `/remote-pi revoke <shortid>` funcional + tab completion + testes
-- [x] W1.B app: Settings com lista, switcher, revoke por swipe, banner unknown_peer
-- [x] W1.C relay: smoke verde
-- [x] Fix pi-ext: auto-listener emite `error{unknown_peer}` pra peers desconhecidos não-`pair_request`
-- [ ] W1.D app: Home screen + nova rota + ChatPage/PairingPage redirecionando pra /home
-- [ ] W2: roundtrip manual multi-pairing 100% (com nova UX de home)
-- [ ] W3: 00-decisions atualizado + README atualizado + commit
+- [x] Q1–Q5 closed
+- [x] W1.A pi-ext: `/remote-pi revoke <shortid>` functional + tab completion + tests
+- [x] W1.B app: Settings with list, switcher, revoke by swipe, unknown_peer banner
+- [x] W1.C relay: smoke green
+- [x] pi-ext fix: auto-listener emits `error{unknown_peer}` for unknown peers' non-`pair_request`
+- [ ] W1.D app: Home screen + new route + ChatPage/PairingPage redirecting to /home
+- [ ] W2: manual multi-pairing roundtrip 100% (with the new home UX)
+- [ ] W3: 00-decisions updated + README updated + commit
 
 ---
 
-## Próximos planos
+## Next plans
 
-- **`plan/07-relay-deploy.md`** — adiada por decisão do usuário (final do roadmap)
-- **`plan/09-e2e-restore.md`** *(opcional)* — religar Noise XX
-- **`plan/10-push-notifications.md`** *(v2)* — APNs/FCM pra approvals chegarem mesmo com app fechado
+- **`plan/07-relay-deploy.md`** — postponed by user decision (end of the roadmap)
+- **`plan/09-e2e-restore.md`** *(optional)* — re-enable Noise XX
+- **`plan/10-push-notifications.md`** *(v2)* — APNs/FCM for approvals to arrive even with the app closed
 
 ---
 
-## Riscos e mitigações
+## Risks and mitigations
 
-| Risco | Mitigação |
+| Risk | Mitigation |
 |---|---|
-| Switch entre peers fica lento (`disconnect → connect`) | Aceitar latência inicial; otimização (canal paralelo) só se sentir incômodo |
-| User revoga peer ativo e UI fica em estado inconsistente | `SettingsViewModel.revoke(epk)` checa se é ativo e chama `disconnect()` antes do `deletePeer` |
-| 2 devices tentam parear no Pi ao mesmo tempo (race no `idle → paired`) | Pi tem `_state` singleton — segundo `pair_request` recebido enquanto primeiro processa cai em `pair_error{token_consumed}` naturalmente. Idempotente |
-| Pi revoga peer mas peers.json fica corrompido se gravação falhar | `removePeer` já é atomic (file rewrite). Se quiser robustez, escrever em `.tmp` + rename, mas overkill MVP |
-| Usuário fica confuso entre "ativo" vs "pareado" | Settings UI marca ativo com ponto verde + texto "Ativo agora". Modal explica diferença |
-| Bug 49 (duplo-disparo do app) ressurge com `switchTo` | `disconnect()` cancela canal antigo via `CancelToken` antes de novo `_connect` — pattern já validado no Wave 2 do plano 06 |
+| Switching between peers gets slow (`disconnect → connect`) | Accept the initial latency; optimization (parallel channel) only if it feels annoying |
+| User revokes the active peer and the UI ends in an inconsistent state | `SettingsViewModel.revoke(epk)` checks if it's active and calls `disconnect()` before the `deletePeer` |
+| 2 devices try to pair on the Pi at the same time (race in `idle → paired`) | Pi has a singleton `_state` — a second `pair_request` received while the first is processing naturally falls into `pair_error{token_consumed}`. Idempotent |
+| Pi revokes a peer but peers.json gets corrupted if the write fails | `removePeer` is already atomic (file rewrite). If robustness is wanted, write to `.tmp` + rename, but overkill for the MVP |
+| User gets confused between "active" vs "paired" | Settings UI marks active with a green dot + text "Active now". The modal explains the difference |
+| Bug 49 (app double-dispatch) resurfaces with `switchTo` | `disconnect()` cancels the old channel via `CancelToken` before the new `_connect` — pattern already validated in Wave 2 of plan 06 |
