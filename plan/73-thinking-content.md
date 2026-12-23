@@ -1,75 +1,75 @@
-# Plano 73 — Conteúdo de thinking (raciocínio) no app
+# Plan 73 — Thinking (reasoning) content in the app
 
-**Objetivo**: mostrar o **conteúdo de thinking** (reasoning) que o SDK produz
-durante um turn — stream ao vivo (`thinking_chunk`) e replay no
-`session_sync` (evento `thinking`) — **só pra apps que declararam a
-capacidade**. Apps antigos não recebem nada novo: capability é **aprendido**,
-não assumido.
+**Goal**: show the **thinking content** (reasoning) that the SDK produces
+during a turn — live stream (`thinking_chunk`) and replay on
+`session_sync` (the `thinking` event) — **only for apps that declared the
+capability**. Old apps receive nothing new: capability is **learned**,
+not assumed.
 
-Resultado esperado: app thinking-capable pareado → durante um turn com
-reasoning, o balão mostra o raciocínio em delta-stream (colapsável) →
-`session_sync` reencontra os eventos `thinking` **antes** do `agent_message`
-que eles precedem → app sem a flag vê exatamente o fio de antes (0 frames
-novos).
+Expected result: a thinking-capable app paired → during a turn with
+reasoning, the bubble shows the reasoning in delta-stream (collapsible) →
+`session_sync` re-finds the `thinking` events **before** the `agent_message`
+they precede → an app without the flag sees exactly the old stream (0 new
+frames).
 
-## Por que essa direção
+## Why this direction
 
-O SDK emite `AssistantMessageEvent.thinking_delta` (delta de raciocínio) e
-persista blocos `ThinkingContent { type:"thinking"; thinking:string }` no
-content-array da mensagem assistant (antes dos blocos `text`). Hoje o
-pi-extension ignora ambos — o reasoning acontece na Pi e nunca chega ao app.
+The SDK emits `AssistantMessageEvent.thinking_delta` (reasoning delta) and
+persists `ThinkingContent { type:"thinking"; thinking:string }` blocks in the
+assistant message's content-array (before the `text` blocks). Today the
+pi-extension ignores both — the reasoning happens in Pi and never reaches the app.
 
-**Gate por capability**: um app antigo que recebe um `type` que não conhece
-persista a frame como bolha de erro (caminho `unsupported_type`). Emitir
-thinking pra todo mundo quebraria o app existente. Por isso a emissão é
-condicionada a `session_sync.thinking: true` — o mesmo padrão de flag de
-capacidade do `WireModel.vision` (plano 30), só que aqui declarado por quem
-**recebe**.
+**Capability gate**: an old app that receives a `type` it doesn't know
+persists the frame as an error bubble (the `unsupported_type` path). Emitting
+thinking to everyone would break the existing app. That's why emission is
+conditioned on `session_sync.thinking: true` — the same capability-flag pattern as
+`WireModel.vision` (plan 30), except here it is declared by whoever
+**receives**.
 
-Transporte: delta inline no `ct` opaco que já existe — **relay não muda**.
+Transport: inline delta in the opaque `ct` that already exists — **the relay doesn't change**.
 
-## Não-objetivos (cortados explicitamente)
+## Non-goals (explicitly cut)
 
-- ❌ Streaming de `thinking` pra peers não-capable (gate rígido).
-- ❌ Render no app nesta fatia (Wave C, fora do escopo deste plano).
-- ❌ Persistência de thinking fora do `_messageBuffer`/mirror cache.
-- ❌ Canal binário / chunked no relay (Trilha 2 do plano 30).
-- ❌ Handshake de capability no pair (shortcut: aprendido no primeiro
-  `session_sync` — ver Risco 3).
+- ❌ `thinking` streaming to non-capable peers (strict gate).
+- ❌ Rendering in the app in this slice (Wave C, out of scope for this plan).
+- ❌ Thinking persistence outside `_messageBuffer`/mirror cache.
+- ❌ Binary / chunked channel on the relay (Track 2 of plan 30).
+- ❌ Capability handshake at pair (shortcut: learned on the first
+  `session_sync` — see Risk 3).
 
 ---
 
-## Decisões fixadas (2026-11-29)
+## Fixed decisions (2026-11-29)
 
-| # | Decisão | Valor |
+| # | Decision | Value |
 |---|---|---|
-| 1 | Escopo | **Só pi-extension** + protocolo nesta fatia; app renderiza na Wave C; **relay inalterado** |
-| 2 | Capability | `session_sync.thinking?: true` declarado pelo app; extensão memoriza por peer-id (`_thinkingCapablePeers`) a partir do primeiro sync que declara |
-| 3 | Live | `message_update` com `ae.type === "thinking_delta"` → `thinking_chunk { in_reply_to, delta }` **só** pra capable (`_broadcastToThinkingCapable`) |
-| 4 | Histórico | Evento `thinking { ts, in_reply_to, text }` emitido **antes** do `agent_message` da mesma mensagem (ordem do content-array do SDK); `in_reply_to` igual ao do `agent_message` |
-| 5 | `_stringifyContent` | **Não toca** — é compartilhado com texto de tool/user; thinking tem branch próprio no mapper |
-| 6 | Clamp | Texto de thinking truncado a **16 KB** por evento + sufixo `… (truncated)` — mantém `session_history` sob o teto de **4 MiB** do relay |
-| 7 | Mapper | `_mapAgentMessagesToEvents(messages, includeThinking = false)` — default `false` = caminho antigo byte-idêntico; flag vem do handler do sync |
-| 8 | Cleanup | Capability morre com o peer (`_detachPeerChannel`, `_goIdle`, `_onRelayClose` limpam o Set) |
+| 1 | Scope | **pi-extension only** + protocol in this slice; the app renders in Wave C; **relay unchanged** |
+| 2 | Capability | `session_sync.thinking?: true` declared by the app; the extension memorizes per peer-id (`_thinkingCapablePeers`) from the first sync that declares it |
+| 3 | Live | `message_update` with `ae.type === "thinking_delta"` → `thinking_chunk { in_reply_to, delta }` **only** to capable (`_broadcastToThinkingCapable`) |
+| 4 | History | The `thinking { ts, in_reply_to, text }` event is emitted **before** the `agent_message` of the same message (the SDK content-array order); `in_reply_to` equal to the `agent_message`'s |
+| 5 | `_stringifyContent` | **Untouched** — it is shared with tool/user text; thinking has its own branch in the mapper |
+| 6 | Clamp | Thinking text truncated to **16 KB** per event + `… (truncated)` suffix — keeps `session_history` under the relay's **4 MiB** ceiling |
+| 7 | Mapper | `_mapAgentMessagesToEvents(messages, includeThinking = false)` — default `false` = byte-identical old path; the flag comes from the sync handler |
+| 8 | Cleanup | Capability dies with the peer (`_detachPeerChannel`, `_goIdle`, `_onRelayClose` clear the Set) |
 
 ---
 
 ## Wire schema
 
 ```jsonc
-// app → Pi (declaração de capacidade, opcional)
+// app → Pi (capability declaration, optional)
 { "type": "session_sync", "id": "sync-1", "limit": 50, "thinking": true }
 
-// Pi → app(s) capable — delta de raciocínio do turn corrente
+// Pi → capable app(s) — reasoning delta of the current turn
 { "type": "thinking_chunk", "in_reply_to": "<turn id>", "delta": "vou ler o arquivo…" }
 
-// evento de histórico (replay só pra sender capable)
+// history event (replay only to a capable sender)
 { "ts": 1782250000000, "type": "thinking", "in_reply_to": "sync_1782250000000", "text": "raciocínio completo…" }
 ```
 
 ---
 
-## Wave A — Protocolo
+## Wave A — Protocol
 
 **pi-extension** (`src/protocol/types.ts`):
 ```ts
@@ -77,92 +77,92 @@ Transporte: delta inline no `ct` opaco que já existe — **relay não muda**.
 | { type: "session_sync"; id: string; limit?: number; thinking?: boolean } // ClientMessage
 | { ts: number; type: "thinking"; in_reply_to: string; text: string }   // SessionHistoryEvent
 ```
-**app** (`lib/protocol/protocol.dart`): idem app-side (parse do
-`thinking_chunk` + campo no `session_sync`) — já em andamento, render na
+**app** (`lib/protocol/protocol.dart`): same app-side (parse of
+`thinking_chunk` + field on `session_sync`) — already in progress, rendering in
 Wave C.
 
-**Aceite**: `pnpm typecheck` verde; tipos espelhados nos dois lados.
+**Acceptance**: `pnpm typecheck` green; types mirrored on both sides.
 
 ---
 
 ## Wave B — pi-extension
 
-1. **Gate** (`index.ts`): `_thinkingCapablePeers: Set<string>` populado no
-   `_handleSessionSync` quando `msg.thinking === true`; limpo em
+1. **Gate** (`index.ts`): `_thinkingCapablePeers: Set<string>` populated in
+   `_handleSessionSync` when `msg.thinking === true`; cleared in
    `_detachPeerChannel`/`_goIdle`/`_onRelayClose`. Helper
-   `_broadcastToThinkingCapable` filtra o broadcast pelo Set.
-   `shortcut: capability aprendido no primeiro session_sync; upgrade pra
-   handshake no pair se algum turn rodar antes do sync de ativação.`
-2. **Live** (`pi.on("message_update")`): branch `ae.type === "thinking_delta"`
-   → `thinking_chunk` via `_broadcastToThinkingCapable`.
-3. **Mapper** (`_mapAgentMessagesToEvents`): flag `includeThinking`; branch
-   `block.type === "thinking"` emite evento `thinking` (SDK
-   `ThinkingContent.thinking`) antes do `agent_message`; clamp 16 KB +
-   sufixo via `_truncateThinking` (`THINKING_MAX_CHARS = 16 * 1024`).
-   `_handleSessionSync` passa `includeThinking` = capability do sender.
+   `_broadcastToThinkingCapable` filters the broadcast by the Set.
+   `shortcut: capability learned on the first session_sync; upgrade to a
+   handshake at pair if any turn runs before the activation sync.`
+2. **Live** (`pi.on("message_update")`): the `ae.type === "thinking_delta"`
+   branch → `thinking_chunk` via `_broadcastToThinkingCapable`.
+3. **Mapper** (`_mapAgentMessagesToEvents`): `includeThinking` flag; the
+   `block.type === "thinking"` branch emits the `thinking` event (SDK
+   `ThinkingContent.thinking`) before the `agent_message`; 16 KB clamp +
+   suffix via `_truncateThinking` (`THINKING_MAX_CHARS = 16 * 1024`).
+   `_handleSessionSync` passes `includeThinking` = the sender's capability.
 
-**Aceite**: vitest — (a) `thinking_delta` → `thinking_chunk` só pro capable;
-(b) non-capable recebe **zero** `thinking_chunk` (text_delta normal continua);
-(c) sync com `thinking:true` replaya `thinking` antes do `agent_message`;
-(d) capability off omite thinking do histórico; (e) clamp 16 KB + sufixo.
-`pnpm typecheck && pnpm test` verdes.
-
----
-
-## Wave C — app (render) — **aberta**
-
-- Parse `thinking_chunk` + `thinking` no `protocol.dart` (em andamento).
-- `requestSync` envia `thinking: true` quando o app tem render de reasoning.
-- Balão: bloco de raciocínio **colapsável** (expandido durante o stream,
-  recolhido depois), estilo "thinking" do TUI. Sem custo de token pro user.
-- Widget tests: chunk popula bloco; non-capable = nada muda; replay reconstrói.
+**Acceptance**: vitest — (a) `thinking_delta` → `thinking_chunk` only to the capable;
+(b) a non-capable receives **zero** `thinking_chunk` (normal text_delta continues);
+(c) a sync with `thinking:true` replays `thinking` before the `agent_message`;
+(d) capability off omits thinking from history; (e) 16 KB clamp + suffix.
+`pnpm typecheck && pnpm test` green.
 
 ---
 
-## Wave D — integração + release — **aberta**
+## Wave C — app (render) — **open**
 
-- Smoke manual: modelo reasoning ON → stream de thinking no device; modelo
-  sem reasoning → nada muda; re-sync reconstrói os blocos.
-- Docs: `PROTOCOL.md` (seção Thinking) ✅, `CHANGELOG.md` ✅.
-- Release: version bump + tag do pi-extension; app publica na sequência.
+- Parse `thinking_chunk` + `thinking` in `protocol.dart` (in progress).
+- `requestSync` sends `thinking: true` when the app has reasoning rendering.
+- Bubble: **collapsible** reasoning block (expanded during the stream,
+  collapsed afterwards), TUI "thinking" style. No token cost for the user.
+- Widget tests: chunk populates the block; non-capable = nothing changes; replay reconstructs.
 
 ---
 
-## Matriz de compatibilidade
+## Wave D — integration + release — **open**
 
-| Combinação | Comportamento |
+- Manual smoke: reasoning model ON → thinking stream on the device; a model
+  without reasoning → nothing changes; re-sync reconstructs the blocks.
+- Docs: `PROTOCOL.md` (Thinking section) ✅, `CHANGELOG.md` ✅.
+- Release: version bump + pi-extension tag; the app publishes in sequence.
+
+---
+
+## Compatibility matrix
+
+| Combination | Behavior |
 |---|---|
-| **ext nova + app velho** | App velho nunca manda `thinking:true` → extensão nunca emite thinking. Fio byte-idêntico ao anterior; zero bolha de erro |
-| **ext velha + app novo** | App manda `session_sync { thinking: true }`; extensão velha ignora o campo extra (JSON.parse tolerante) → nenhuma frame nova, nenhum crash |
-| **ext nova + app novo** | Deltas ao vivo + replay, gate por peer |
+| **new ext + old app** | The old app never sends `thinking:true` → the extension never emits thinking. Byte-identical stream to before; zero error bubbles |
+| **old ext + new app** | The app sends `session_sync { thinking: true }`; the old extension ignores the extra field (tolerant JSON.parse) → no new frames, no crash |
+| **new ext + new app** | Live deltas + replay, gated per peer |
 
 ---
 
-## Riscos
+## Risks
 
-1. **Volume de reasoning**: thinking_delta pode ser centenas de KB por turn;
-   clamp de 16 KB/evento no replay limita o `session_history`, mas o **live**
-   não tem clamp por chunk — o volume total de deltas vai pro wire. Mitigado
-   pelo gate (só capable) e por `ct` já base64 (imposto ~+77%, mesmo do plano 30).
-2. **Relay em claro**: `ct` é Base64 de JSON em claro — o operador do relay lê
-   o raciocínio do modelo (mesmo modelo de confiança dos demais frames; nada
-   de E2E). Thinking pode conter dados sensíveis do projeto.
-3. **Capacidade aprendida tarde**: se um turn roda **antes** do primeiro
-   `session_sync` de um app capable, os deltas daquele turn não chegaram a
-   ele (mas o replay do histórico sim). Upgrade: handshake no pair — ver
-   `shortcut:` no código.
-4. **Teto de 4 MiB**: `session_history` com N eventos de thinking de 16 KB +
-   sufixo infla; limite de sync (30 por default) mantém o frame longe do teto.
+1. **Reasoning volume**: thinking_delta can be hundreds of KB per turn;
+   the 16 KB/event clamp on replay limits `session_history`, but **live**
+   has no per-chunk clamp — the total delta volume goes on the wire. Mitigated
+   by the gate (capable only) and by `ct` already being base64 (imposed ~+77%, same as plan 30).
+2. **Relay in clear**: `ct` is Base64 of clear JSON — the relay operator reads
+   the model's reasoning (same trust model as the other frames; nothing
+   E2E). Thinking may contain sensitive project data.
+3. **Capability learned late**: if a turn runs **before** a capable app's first
+   `session_sync`, that turn's deltas never reached
+   it (but the history replay does). Upgrade: handshake at pair — see
+   the `shortcut:` in the code.
+4. **4 MiB ceiling**: `session_history` with N thinking events of 16 KB +
+   suffix inflates; the sync limit (30 by default) keeps the frame far from the ceiling.
 
 ---
 
 ## Definition of Done
 
-- [x] Wave A: `thinking_chunk` + `session_sync.thinking` + evento `thinking` no protocolo (pi-extension)
-- [x] Wave B: gate por capability + live `thinking_delta`→`thinking_chunk` + replay com clamp 16 KB; vitest (a–e); `pnpm typecheck && pnpm test` verdes
-- [ ] Wave C: parse + render colapsável + `thinking:true` no app; widget tests
-- [ ] Wave D: smoke manual device + release (bump/tag pi-extension, app na sequência)
-- [x] Docs: `PROTOCOL.md` seção Thinking; `CHANGELOG.md` [Unreleased]
+- [x] Wave A: `thinking_chunk` + `session_sync.thinking` + `thinking` event in the protocol (pi-extension)
+- [x] Wave B: capability gate + live `thinking_delta`→`thinking_chunk` + replay with 16 KB clamp; vitest (a–e); `pnpm typecheck && pnpm test` green
+- [ ] Wave C: parse + collapsible render + `thinking:true` in the app; widget tests
+- [ ] Wave D: manual device smoke + release (pi-extension bump/tag, app in sequence)
+- [x] Docs: `PROTOCOL.md` Thinking section; `CHANGELOG.md` [Unreleased]
 
 ---
 
@@ -184,7 +184,7 @@ despite the DoD marking it "aberta"). Stash review found:
 
 Fork DoD: stash Waves A/B/C + items 1–3 above + `pnpm test && flutter test` green.
 
-(Note: body above this section is the upstream plan, kept in Portuguese verbatim.)
+(Note: the body above this section is the upstream plan, translated from Portuguese.)
 
 ---
 

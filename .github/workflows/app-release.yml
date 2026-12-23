@@ -33,6 +33,7 @@ env:
 jobs:
   android:
     name: APK assinado
+    if: ${{ false }} # Android APK builds disabled 2026-12-23 (not needed atm) — remove this if: to re-enable
     runs-on: ubuntu-24.04
     defaults: { run: { working-directory: app } }
     env:
@@ -71,7 +72,11 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           mkdir -p android/signing
-          echo "$ANDROID_KEYSTORE" | base64 -d > android/signing/pitether-release.jks
+          # File-based decode: the base64 secret lands in a temp file first,
+          # then gets decoded from it — no shell pipe carrying the secret.
+          B64="$RUNNER_TEMP/pitether-keystore.b64"
+          printf '%s' "$ANDROID_KEYSTORE" > "$B64"
+          base64 -d "$B64" > android/signing/pitether-release.jks
           cat > android/key.properties <<EOF
           storePassword=$ANDROID_KEYSTORE_PASSWORD
           keyPassword=$ANDROID_KEY_PASSWORD
@@ -102,6 +107,10 @@ jobs:
             echo "::error::APK is not signed with the release keystore (debug fallback?)"
             exit 1
           fi
+
+      - name: Limpa keystore e material de assinatura (sempre)
+        if: always()
+        run: rm -f android/signing/pitether-release.jks android/key.properties "$RUNNER_TEMP/pitether-keystore.b64"
 
       - name: Generate latest.json (app manifest)
         run: |

@@ -1,182 +1,182 @@
 # 54 — DB connection over SSH tunnel
 
-## Contexto
+## Context
 
-Conexões de banco em servidor privado normalmente não são acessíveis direto: o
-Postgres/MySQL escuta em `localhost` do host remoto (ou atrás de um bastion) e o
-acesso passa por SSH. Hoje a DB tab do Cockpit (planos 51/52/53) só fala TCP
-direto, então esses bancos simplesmente não entram no `.cockpit/databases.json`.
+Database connections on a private server are usually not directly accessible:
+Postgres/MySQL listens on the remote host's `localhost` (or behind a bastion) and
+access goes through SSH. Today the Cockpit DB tab (plans 51/52/53) only speaks direct TCP,
+so those databases simply don't enter `.cockpit/databases.json`.
 
-Este plano adiciona **túnel SSH opcional por conexão** — a conexão continua
-descrita pela URL do banco, e o túnel é um bloco à parte que, quando presente,
-reescreve o destino para um listener local antes de qualquer driver ser tocado.
+This plan adds an **optional per-connection SSH tunnel** — the connection is still
+described by the database URL, and the tunnel is a separate block that, when present,
+rewrites the destination to a local listener before any driver is touched.
 
-Decidido em conversa 2026-07-27:
+Decided in a conversation on 2026-07-27:
 
-| # | Decisão |
+| # | Decision |
 |---|---|
-| **A** | **Costura no chokepoint**: o túnel é aplicado no fim de `DbQueryService._resolve`, reescrevendo host/port da `DbConnection` para `127.0.0.1:<porta local>`. Drivers (`AnakiDbDriver`, `NoSqlRunnerImpl`), views, sessões e CLI **não mudam** — os 6 caminhos públicos do serviço já passam por lá |
-| **B** | **Túnel mora no isolate principal.** Os drivers rodam dentro de `Isolate.run` e sockets não são sendable; o isolate só enxerga `127.0.0.1:<porta>`. Isso também é o que permite o túnel sobreviver ao modelo efêmero (`open→query→close`) dos drivers |
-| **C** | **Transporte = `dartssh2`** (Dart puro), não o binário `ssh -L`. Paridade macOS/Windows/Linux é requisito, e o binário só *provavelmente* funciona no Windows: é Feature on Demand (removível), valida **ACL** da chave privada (não `chmod`) e o `ssh-agent` é serviço desligado por padrão. Custo assumido: **não** herdamos `~/.ssh/config`, `ProxyJump`, `known_hosts` nem o agent |
-| **D** | **Só autenticação por chave** na v1 (User + Key path). Password auth fica de fora — bastion sério costuma ter `PasswordAuthentication no`, e cortar isso remove um segmented control inteiro do dialog. `dartssh2` suporta password se um dia precisar |
-| **E** | **Passphrase**: detecta PEM encriptado ao escolher o arquivo — campo só aparece se necessário. Chave limpa = conexão sem segredo nenhum. Encriptada: "Save passphrase" opt-in → `DbSecrets` (mesmo cofre do SO já usado pelas senhas de banco). Sem salvar: prompt 1× por sessão na GUI, **erro honesto na CLI** (agente não tem como perguntar) |
-| **F** | **`ssh-agent` fora de escopo**: `dartssh2` não fala o protocolo, e implementar exigiria socket Unix (POSIX) + named pipe (Windows, sem suporte no `dart:io`) — quebraria justamente a paridade que motivou a decisão C. Salvar a passphrase no cofre é o substituto equivalente (é o mesmo Keychain que o `ssh-add --apple-use-keychain` usa) |
-| **G** | **Host key por TOFU**: primeira conexão mostra o fingerprint e pede confirmação; guardado em store nosso. Mudança posterior = recusa com aviso alto. Aceitar cego seria MITM silencioso num túnel cuja razão de existir é segurança |
-| **H** | **Segredo nunca no `databases.json`.** O *path* da chave vai (é referência, versionável num repo de time); passphrase vai pro cofre; conteúdo da chave nunca é copiado pra dentro do Cockpit |
-| **J** | **Mongo vai por SOCKS5, os demais por port-forward** (2026-07-27, depois do primeiro uso real). Não é preferência: o driver do Mongo descobre os membros do replica set pelo `hello` e passa a discar os **hostnames que o servidor anuncia** — uma porta local fixa só alcança o primeiro nó, e `mongodb+srv://` nem isso. Com SOCKS quem escolhe o destino é o driver e o túnel só roteia. É o mesmo desenho do MongoDB Compass (`@mongodb-js/ssh-tunnel` é um servidor SOCKS5 sobre `ssh2`, não um `-L`). Usa `SSHClient.forwardDynamic()` do próprio dartssh2 (equivalente a `ssh -D`; NO AUTH + CONNECT, loopback-only) |
-| **K** | **Depende do driver com SOCKS5 habilitado.** A spec dos drivers MongoDB define `proxyHost`/`proxyPort`; no crate Rust `mongodb` isso existe desde a 3.5.0 atrás da feature opcional `socks5-proxy`. **Resolvido em 2026-07-27**: `anaki_mongodb` 0.1.5 publicado com a feature ligada, cross-build `cargo-zigbuild` verde nas 5 plataformas (`fast-socks5` é Rust puro, sem C). Validado pelo Anaki: conexão direta segue funcionando e, contra proxy morto, o erro agora é `error occurred when connecting to a proxy host: Connection refused` — ou seja, a opção é consumida de verdade, não mais recusada pelo parser |
-| **I** | **SQLite não tem túnel** — é path local. Seção some do dialog nesse engine. SQLite remoto (sshfs) é não-objetivo |
+| **A** | **Sew at the chokepoint**: the tunnel is applied at the end of `DbQueryService._resolve`, rewriting the `DbConnection`'s host/port to `127.0.0.1:<local port>`. Drivers (`AnakiDbDriver`, `NoSqlRunnerImpl`), views, sessions and CLI **don't change** — the service's 6 public paths already pass through there |
+| **B** | **The tunnel lives in the main isolate.** The drivers run inside `Isolate.run` and sockets are not sendable; the isolate only sees `127.0.0.1:<port>`. That is also what lets the tunnel survive the drivers' ephemeral model (`open→query→close`) |
+| **C** | **Transport = `dartssh2`** (pure Dart), not the `ssh -L` binary. macOS/Windows/Linux parity is a requirement, and the binary only *probably* works on Windows: it is a Feature on Demand (removable), validates the private key's **ACL** (not `chmod`) and `ssh-agent` is a service that is off by default. Accepted cost: we do **not** inherit `~/.ssh/config`, `ProxyJump`, `known_hosts` or the agent |
+| **D** | **Key authentication only** in v1 (User + Key path). Password auth is out — a serious bastion usually has `PasswordAuthentication no`, and cutting that removes a whole segmented control from the dialog. `dartssh2` supports password if one day it is needed |
+| **E** | **Passphrase**: detects an encrypted PEM when choosing the file — the field only appears if needed. Clean key = connection without any secret. Encrypted: "Save passphrase" opt-in → `DbSecrets` (the same OS vault already used by database passwords). Without saving: prompt 1× per session in the GUI, **honest error in the CLI** (the agent has no way to ask) |
+| **F** | **`ssh-agent` out of scope**: `dartssh2` doesn't speak the protocol, and implementing it would require a Unix socket (POSIX) + named pipe (Windows, unsupported in `dart:io`) — it would break exactly the parity that motivated decision C. Saving the passphrase in the vault is the equivalent substitute (it is the same Keychain that `ssh-add --apple-use-keychain` uses) |
+| **G** | **Host key via TOFU**: the first connection shows the fingerprint and asks for confirmation; stored in our own store. A later change = refusal with a loud warning. Accepting blindly would be silent MITM on a tunnel whose reason to exist is security |
+| **H** | **Secret never in `databases.json`.** The key's *path* goes in (it is a reference, versionable in a team repo); the passphrase goes to the vault; the key's content is never copied into Cockpit |
+| **J** | **Mongo goes via SOCKS5, the others via port-forward** (2026-07-27, after the first real use). It is not a preference: the Mongo driver discovers the replica set members via `hello` and starts dialing the **hostnames the server announces** — one fixed local port only reaches the first node, and `mongodb+srv://` doesn't even do that. With SOCKS the driver chooses the destination and the tunnel only routes. It is the same design as MongoDB Compass (`@mongodb-js/ssh-tunnel` is a SOCKS5 server over `ssh2`, not a `-L`). Uses dartssh2's own `SSHClient.forwardDynamic()` (equivalent to `ssh -D`; NO AUTH + CONNECT, loopback-only) |
+| **K** | **Depends on the driver with SOCKS5 enabled.** The MongoDB drivers spec defines `proxyHost`/`proxyPort`; in the Rust `mongodb` crate this exists since 3.5.0 behind the optional `socks5-proxy` feature. **Resolved on 2026-07-27**: `anaki_mongodb` 0.1.5 published with the feature on, `cargo-zigbuild` cross-build green on the 5 platforms (`fast-socks5` is pure Rust, no C). Validated by Anaki: direct connection keeps working and, against a dead proxy, the error is now `error occurred when connecting to a proxy host: Connection refused` — meaning the option is truly consumed, no longer rejected by the parser |
+| **I** | **SQLite has no tunnel** — it is a local path. The section disappears from the dialog on that engine. Remote SQLite (sshfs) is a non-goal |
 
-## Estrutura esperada (cockpit/)
+## Expected structure (cockpit/)
 
 - `domain/entities/ssh_tunnel_config.dart` — value object (`host`, `port`,
   `user`, `keyPath`, `savePassphrase`) + `toJson`/`fromJson`
-- `domain/contracts/ssh_tunnel.dart` — `SshTunnel` (`ensure`/`closeAll`) e
+- `domain/contracts/ssh_tunnel.dart` — `SshTunnel` (`ensure`/`closeAll`) and
   `SshHostKeyStore` (TOFU)
-- `data/db/ssh_tunnel_impl.dart` — `dartssh2` + `ServerSocket` local, cache por
-  config, TTL ocioso
-- `data/db/ssh_host_key_store_impl.dart` — fingerprints conhecidos (Hive)
-- `domain/entities/db_connection.dart` — campo `ssh`, round-trip no JSON,
-  `copyWith`, badge no `displayTarget`
-- `domain/services/db_query_service.dart` — aplicação do túnel no `_resolve`
-- `ui/widgets/db_connection_dialog.dart` — seção inline "SSH Tunnel"
-- `ui/widgets/ssh_host_key_dialog.dart` — confirmação de fingerprint (TOFU)
-- `cockpit_module.dart` — binds novos
-- Docs: `.cockpit/databases.json` na skill `cockpit-cli` + cópia embutida do
+- `data/db/ssh_tunnel_impl.dart` — `dartssh2` + local `ServerSocket`, per-config
+  cache, idle TTL
+- `data/db/ssh_host_key_store_impl.dart` — known fingerprints (Hive)
+- `domain/entities/db_connection.dart` — `ssh` field, JSON round-trip,
+  `copyWith`, badge in `displayTarget`
+- `domain/services/db_query_service.dart` — tunnel application in `_resolve`
+- `ui/widgets/db_connection_dialog.dart` — inline "SSH Tunnel" section
+- `ui/widgets/ssh_host_key_dialog.dart` — fingerprint confirmation (TOFU)
+- `cockpit_module.dart` — new binds
+- Docs: `.cockpit/databases.json` in the `cockpit-cli` skill + the embedded copy in
   `install-skill`
 
-## Passos
+## Steps
 
-1. **Entidade + persistência**. `SshTunnelConfig` e o campo `ssh` na
-   `DbConnection`, serializado como objeto irmão de `url`. `fromJson` sem o
-   bloco → `null` (retrocompatível com todo `databases.json` existente).
-   Aceite: teste de round-trip `toJson`/`fromJson`, incluindo JSON legado sem
-   `ssh`; `displayTarget` de conexão tunelada mostra o alvo real (não o
+1. **Entity + persistence**. `SshTunnelConfig` and the `ssh` field on
+   `DbConnection`, serialized as a sibling object of `url`. `fromJson` without the
+   block → `null` (backward-compatible with every existing `databases.json`).
+   Acceptance: `toJson`/`fromJson` round-trip test, including legacy JSON without
+   `ssh`; a tunneled connection's `displayTarget` shows the real target (not the
    `127.0.0.1`).
 
-2. **Contrato + host key store**. `SshTunnel.ensure(config, {passphrase})
-   → TunnelEndpoint(host, port)` e `SshHostKeyStore` (`known(host)` /
-   `trust(host, fingerprint)`), com impl Hive. Aceite: unit test do store
-   (desconhecido → null; confiado → devolve; fingerprint diferente é detectável
-   pelo chamador).
+2. **Contract + host key store**. `SshTunnel.ensure(config, {passphrase})
+   → TunnelEndpoint(host, port)` and `SshHostKeyStore` (`known(host)` /
+   `trust(host, fingerprint)`), with a Hive impl. Acceptance: unit test of the store
+   (unknown → null; trusted → returns it; a different fingerprint is detectable
+   by the caller).
 
-3. **`SshTunnelImpl`**. Conecta via `dartssh2` com `SSHKeyPair.fromPem(pem,
-   passphrase)`, valida host key contra o store no `onVerifyHostKey`, abre
-   `ServerSocket.bind(loopbackIPv4, 0)` e faz bridge de cada conexão aceita para
-   `client.forwardLocal(dbHost, dbPort)`. **Cache por config**: um túnel serve N
-   queries (handshake por query custaria ~1s cada); TTL ocioso derruba. `closeAll`
-   no dispose / troca de workspace.
-   Aceite: teste de integração contra um servidor SSH local (ou skip marcado)
-   provando que uma conexão TCP no porto local chega ao destino; segundo `ensure`
-   com a mesma config **não** reabre.
+3. **`SshTunnelImpl`**. Connects via `dartssh2` with `SSHKeyPair.fromPem(pem,
+   passphrase)`, validates the host key against the store in `onVerifyHostKey`, opens
+   `ServerSocket.bind(loopbackIPv4, 0)` and bridges each accepted connection to
+   `client.forwardLocal(dbHost, dbPort)`. **Per-config cache**: one tunnel serves N
+   queries (a handshake per query would cost ~1s each); idle TTL tears it down. `closeAll`
+   on dispose / workspace switch.
+   Acceptance: integration test against a local SSH server (or a marked skip)
+   proving that a TCP connection on the local port reaches the destination; a second `ensure`
+   with the same config does **not** reopen.
 
-4. **Detecção de PEM encriptado**. Helper que lê o arquivo e responde se exige
-   passphrase (`ENCRYPTED` no PEM clássico; `openssh-key-v1` com cipher ≠ `none`).
-   Aceite: unit test com fixtures de chave limpa e encriptada.
+4. **Encrypted PEM detection**. Helper that reads the file and answers whether it requires
+   a passphrase (`ENCRYPTED` in the classic PEM; `openssh-key-v1` with cipher ≠ `none`).
+   Acceptance: unit test with clean-key and encrypted-key fixtures.
 
-5. **Costura no `DbQueryService`**. No fim do `_resolve`: se `conn.ssh != null`,
-   resolve passphrase (cofre → cache em memória → callback de prompt, nesta
-   ordem), `ensure`, e devolve `conn.copyWith(url:)` com host/port reescritos.
-   O prompt é um callback injetado — **ausente no caminho CLI**, que falha com
-   `DbQueryException('ssh_credential_required', …)` em vez de pendurar.
-   Aceite: teste com `SshTunnel` fake provando que os 6 caminhos públicos
+5. **Sew into `DbQueryService`**. At the end of `_resolve`: if `conn.ssh != null`,
+   resolve the passphrase (vault → in-memory cache → prompt callback, in that
+   order), `ensure`, and return `conn.copyWith(url:)` with rewritten host/port.
+   The prompt is an injected callback — **absent on the CLI path**, which fails with
+   `DbQueryException('ssh_credential_required', …)` instead of hanging.
+   Acceptance: test with a fake `SshTunnel` proving the 6 public paths
    (`query`, `schema`, `runStatements`, `redisCommand`, `redisBatch`,
-   `mongoCommand`) recebem a URL reescrita; e que sem prompt e sem cofre o erro
-   é o kind acima, não timeout.
+   `mongoCommand`) receive the rewritten URL; and that without prompt and without vault the error
+   is the kind above, not a timeout.
 
-6. **UI do dialog**. Botão "SSH Tunnel" abaixo dos campos do banco (escondido no
-   SQLite) → **seção inline expansível**, não sub-dialog: o usuário precisa ver
-   host/porta do banco enquanto configura, porque com túnel o campo Host passa a
-   significar "localhost *do servidor SSH*" — é a confusão nº 1 do recurso.
-   Campos: Host · Port (22) · User · Key path (picker; default
-   `~/.ssh/id_ed25519`, senão `id_rsa`, se existirem) · Passphrase + "Save
-   passphrase" **só quando o passo 4 detecta chave encriptada**. Configurado, o
-   botão vira chip `SSH · user@host` com "×" pra limpar. Linha discreta:
+6. **Dialog UI**. "SSH Tunnel" button below the database fields (hidden on
+   SQLite) → **expandable inline section**, not a sub-dialog: the user needs to see
+   the database host/port while configuring, because with a tunnel the Host field starts to
+   mean "localhost *of the SSH server*" — that is the feature's #1 confusion.
+   Fields: Host · Port (22) · User · Key path (picker; default
+   `~/.ssh/id_ed25519`, else `id_rsa`, if they exist) · Passphrase + "Save
+   passphrase" **only when step 4 detects an encrypted key**. Once configured, the
+   button becomes a `SSH · user@host` chip with "×" to clear. Discreet line:
    *"Agents can only use this connection if the passphrase is saved."*
-   Aceite: criar/editar/limpar túnel com round-trip fiel no `databases.json`;
-   chave limpa não mostra campo de passphrase.
+   Acceptance: create/edit/clear a tunnel with faithful round-trip in `databases.json`;
+   a clean key shows no passphrase field.
 
-7. **TOFU dialog**. Fingerprint desconhecido → dialog com host + fingerprint
-   (SHA256, formato do OpenSSH) e Trust/Cancel. Mudança de fingerprint conhecido
-   → recusa com aviso explícito de possível MITM, sem opção de aceitar inline.
-   Aceite: primeira conexão pede; segunda não; fingerprint trocado recusa.
+7. **TOFU dialog**. Unknown fingerprint → dialog with host + fingerprint
+   (SHA256, OpenSSH format) and Trust/Cancel. Change of a known fingerprint
+   → refusal with an explicit possible-MITM warning, no inline accept option.
+   Acceptance: first connection asks; second doesn't; a swapped fingerprint is refused.
 
-8. **Docs**. Bloco `ssh` documentado no snippet de `.cockpit/databases.json` da
-   skill `cockpit-cli` (arquivo em `~/.claude/skills/` **e** a cópia embutida no
-   `cockpit_cli.dart`), incluindo a regra de que agente exige passphrase salva.
+8. **Docs**. The `ssh` block documented in the `.cockpit/databases.json` snippet of
+   the `cockpit-cli` skill (the file in `~/.claude/skills/` **and** the embedded copy in
+   `cockpit_cli.dart`), including the rule that the agent requires a saved passphrase.
 
-## Não-objetivos
+## Non-goals
 
-- Password auth SSH (decisão D) — reabrir só sob demanda real
-- `ssh-agent`, `~/.ssh/config`, `ProxyJump`, `known_hosts` do sistema (C/F)
-- SQLite sobre SSH / sshfs (I)
-- Túnel reverso, multi-hop
-- Autenticação no SOCKS (loopback-only + cliente no mesmo processo)
+- SSH password auth (decision D) — reopen only under real demand
+- `ssh-agent`, `~/.ssh/config`, `ProxyJump`, system `known_hosts` (C/F)
+- SQLite over SSH / sshfs (I)
+- Reverse tunnel, multi-hop
+- SOCKS authentication (loopback-only + client in the same process)
 
 ## DoD
 
-- [x] `DbConnection` carrega bloco `ssh` com round-trip fiel; JSON legado intacto
-- [x] `SshTunnelImpl` abre/cacheia/derruba túnel; segundo `ensure` reusa
-- [x] Chave sem passphrase conecta sem tocar no cofre (GUI e CLI)
-- [x] Chave com passphrase salva no cofre conecta na GUI e na CLI
-- [x] Chave com passphrase não salva: prompt 1× por sessão na GUI; erro
-      `ssh_credential_required` na CLI (nunca pendura)
-- [x] Host key nova pede confirmação; alterada é recusada
-- [x] Os 6 caminhos do `DbQueryService` funcionam tunelados (SQL + Redis + Mongo)
-- [x] Dialog: criar/editar/limpar túnel; seção ausente no SQLite
-- [x] Skill `cockpit-cli` documenta o bloco `ssh`
-- [x] `flutter analyze` zero issues; `flutter test` verde
-- [ ] E2E manual: Postgres atrás de bastion, nos três SOs (macOS obrigatório;
-      Windows/Linux best-effort na primeira rodada)
-- [x] **anakiORM: feature `socks5-proxy` habilitada** — `anaki_mongodb` 0.1.5
-      no pub.dev (2026-07-27), cross-build verde nas 5 plataformas
-- [x] Cockpit bumpado pra `anaki_mongodb` 0.1.5; teste de regressão
-      (`mongo_socks_support_test`) prova, na **nossa** dylib, que `proxyHost` é
-      consumido ("connecting to a proxy host") e não recusado pelo parser
-- [ ] E2E manual: Atlas (`mongodb+srv`) atrás de bastion
+- [x] `DbConnection` carries the `ssh` block with faithful round-trip; legacy JSON intact
+- [x] `SshTunnelImpl` opens/caches/tears down the tunnel; a second `ensure` reuses it
+- [x] Key without passphrase connects without touching the vault (GUI and CLI)
+- [x] Key with passphrase saved in the vault connects in the GUI and the CLI
+- [x] Key with unsaved passphrase: prompt 1× per session in the GUI; error
+      `ssh_credential_required` in the CLI (never hangs)
+- [x] A new host key asks for confirmation; a changed one is refused
+- [x] The 6 `DbQueryService` paths work tunneled (SQL + Redis + Mongo)
+- [x] Dialog: create/edit/clear tunnel; section absent on SQLite
+- [x] `cockpit-cli` skill documents the `ssh` block
+- [x] `flutter analyze` zero issues; `flutter test` green
+- [ ] Manual E2E: Postgres behind a bastion, on the three OSes (macOS mandatory;
+      Windows/Linux best-effort in the first round)
+- [x] **anakiORM: `socks5-proxy` feature enabled** — `anaki_mongodb` 0.1.5
+      on pub.dev (2026-07-27), cross-build green on the 5 platforms
+- [x] Cockpit bumped to `anaki_mongodb` 0.1.5; regression test
+      (`mongo_socks_support_test`) proves, on **our** dylib, that `proxyHost` is
+      consumed ("connecting to a proxy host") and not rejected by the parser
+- [ ] Manual E2E: Atlas (`mongodb+srv`) behind a bastion
 
-Implementado 2026-07-27 (cockpit/). Notas de implementação:
+Implemented 2026-07-27 (cockpit/). Implementation notes:
 
-- **Chokepoint confirmado**: a costura são ~3 linhas em `_resolve` +
-  `_tunneled()`. Nenhum driver, view, sessão ou handler de CLI foi tocado.
-- **`SshKeyInspector`**: contrato extra não previsto no plano. Surgiu porque
-  `domain/` não pode importar `data/` — a pergunta "essa chave pede
-  passphrase?" precisava atravessar a fronteira, e o dialog (ui/) também
-  precisa dela sem falar com `data/`. Impl `SshKeyPemInspector`, injetada no
-  serviço e exposta à UI pela `DatabaseViewModel`.
-- **`withEndpoint` não carrega o túnel adiante** (`ssh: null` na cópia): a
-  conexão redirecionada já está *dentro* dele; propagá-lo convidaria a tunelar
-  o túnel.
-- **`_opening`**: duas queries disparadas juntas na mesma conexão compartilham
-  um handshake (dedup de abertura em voo), em vez de abrir dois túneis.
-- **`mongodb+srv` recusado** com erro explícito — a seed list resolveria os
-  hosts reais e o driver sairia pela rede ignorando o túnel. Melhor recusar do
-  que "funcionar" vazando por fora.
-- **Host key esquecida ao apagar a conexão** — fingerprint de bastion órfão é
-  lixo com aparência de decisão de segurança.
-- **Botão Test corrigido junto** (achado no primeiro uso real): ele chamava o
-  driver direto, furando o túnel — validava um host que a query real nunca
-  usaria. Virou `DbQueryService.ping()`, que tuneliza igual à execução real e
-  passou a **testar Redis/Mongo também** (antes o registry SQL devolvia null e
-  a mensagem era o enganoso "arrives with the anakiORM integration"). A
-  passphrase digitada no dialog tem precedência sobre a do cofre, senão testar
-  uma chave nova validaria a antiga.
-- **Testes**: 27 novos (`ssh_tunnel_config_test`, `db_query_service_ssh_test`)
-  provando round-trip, os 6 caminhos tunelados, a matriz de passphrase e a
-  tradução de erro. Suíte total 584 verde, `flutter analyze` sem novos issues,
+- **Chokepoint confirmed**: the seam is ~3 lines in `_resolve` +
+  `_tunneled()`. No driver, view, session or CLI handler was touched.
+- **`SshKeyInspector`**: an extra contract not foreseen in the plan. It arose because
+  `domain/` cannot import `data/` — the question "does this key require
+  a passphrase?" needed to cross the boundary, and the dialog (ui/) also
+  needs it without talking to `data/`. Impl `SshKeyPemInspector`, injected into the
+  service and exposed to the UI via `DatabaseViewModel`.
+- **`withEndpoint` doesn't carry the tunnel along** (`ssh: null` in the copy): the
+  redirected connection is already *inside* it; propagating it would invite tunneling
+  the tunnel.
+- **`_opening`**: two queries fired together on the same connection share
+  one handshake (in-flight open dedup), instead of opening two tunnels.
+- **`mongodb+srv` refused** with an explicit error — the seed list would resolve the
+  real hosts and the driver would go out over the network ignoring the tunnel. Better to refuse than
+  to "work" by leaking around it.
+- **Host key forgotten when the connection is deleted** — an orphan bastion
+  fingerprint is junk with the appearance of a security decision.
+- **Test button fixed along the way** (found on the first real use): it called the
+  driver directly, bypassing the tunnel — it validated a host the real query would never
+  use. It became `DbQueryService.ping()`, which tunnels just like the real execution and
+  now also **tests Redis/Mongo** (before, the SQL registry returned null and
+  the message was the misleading "arrives with the anakiORM integration"). The
+  passphrase typed in the dialog takes precedence over the vault's, otherwise testing
+  a new key would validate the old one.
+- **Tests**: 27 new (`ssh_tunnel_config_test`, `db_query_service_ssh_test`)
+  proving round-trip, the 6 tunneled paths, the passphrase matrix and the
+  error translation. Total suite 584 green, `flutter analyze` without new issues,
   `flutter build macos` ok.
 
-## Riscos
+## Risks
 
-- **`dartssh2` sem `~/.ssh/config`**: se aparecer necessidade de `ProxyJump` ou
-  aliases, a conta vira a favor do binário `ssh`. A interface `SshTunnel` é o
-  ponto único de troca — migrar não toca `DbQueryService`, dialog nem drivers.
-- **Porta local em corrida**: `bind(port: 0)` guarda o listener (não fecha e
-  reabre), então não há janela pra outro processo tomar a porta.
-- **Túnel cai no meio do uso**: `ensure` valida o cliente vivo antes de devolver
-  o endpoint cacheado; morto → reabre.
+- **`dartssh2` without `~/.ssh/config`**: if a need for `ProxyJump` or
+  aliases appears, the account tips toward the `ssh` binary. The `SshTunnel` interface is the
+  single swap point — migrating doesn't touch `DbQueryService`, the dialog or the drivers.
+- **Local port race**: `bind(port: 0)` keeps the listener (doesn't close and
+  reopen), so there is no window for another process to take the port.
+- **Tunnel drops mid-use**: `ensure` validates the live client before returning
+  the cached endpoint; dead → reopens.
 
-## Próximos planos
+## Next plans
 
-- Password auth + `~/.ssh/config`, se a demanda aparecer
-- Reuso do `SshTunnel` fora do DB (ex.: LSP remoto) — nada planejado
+- Password auth + `~/.ssh/config`, if the demand appears
+- Reusing `SshTunnel` outside the DB (e.g.: remote LSP) — nothing planned

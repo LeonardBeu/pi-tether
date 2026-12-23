@@ -123,14 +123,13 @@ Errors come back as a sealed `IdentityStoreError`:
 - **Android has no live sync.** Block Store only propagates on
   restore-to-new-device — it has no "value changed" callback. If you
   need iPhone + iPad-style simultaneous live sync, use iOS for now;
-  Android live sync is tracked in `plan/26-android-live-sync.md`.
+  Android live sync has no plan in this repo yet.
 - **No cross-ecosystem sync.** iOS devices sync among themselves;
   Android devices sync among themselves. There is no path between the
-  two. An export-to-mnemonic plan (`plan/24-key-recovery-export.md`)
-  may eventually bridge this.
+  two. An export-to-mnemonic plan may eventually bridge this.
 - **No revoke per device.** Revoking the owner key wipes the local
-  synced surface for the human. Per-device granularity is tracked in
-  `plan/25-per-device-identity.md`.
+  synced surface for the human. Per-device granularity has no plan in
+  this repo yet.
 
 ## Layout
 

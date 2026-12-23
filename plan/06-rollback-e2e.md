@@ -1,83 +1,82 @@
-# Plano 06 — Rollback do E2E (Noise XX → plaintext sobre TLS)
+# Plan 06 — E2E Rollback (Noise XX → plaintext over TLS)
 
-## Contexto
+## Context
 
-O MVP não conseguiu atravessar o handshake Noise XX em ambiente real. Após
-dezenas de bugs (BLAKE2b vs SHA-256, prologue ausente, base64 standard vs
-url, buffer sizes do AEAD, roteamento de `peer`, duplo handshake pós-pair,
-auto-listener competindo com PeerChannel), a cripto E2E virou o gargalo do
-projeto — gastamos mais tempo depurando handshake do que entregando features.
+The MVP couldn't get through the Noise XX handshake in a real environment. After
+dozens of bugs (BLAKE2b vs SHA-256, missing prologue, standard vs
+url base64, AEAD buffer sizes, `peer` routing, double handshake post-pair,
+auto-listener competing with PeerChannel), the E2E crypto became the project's bottleneck — we spent more time debugging the handshake than delivering features.
 
-**Decisão (2026-05-19, fechada em conversa)**: remover o E2E (Noise XX)
-do MVP. Confiança contra o relay é coberta por:
+**Decision (2026-05-19, closed in conversation)**: remove E2E (Noise XX)
+from the MVP. Trust against the relay is covered by:
 
-1. **Relay é open-source e self-hostável** — usuário paranoico roda o próprio em VPN/Tailscale/etc. Garantia documentada no README.
-2. **TLS 1.3 obrigatório no transporte** — quando o relay público for hospedado, vai atrás de WSS. Não há regressão contra atacante de rede.
-3. **Challenge-response Ed25519** continua autenticando peers (impede squatting de identidade).
+1. **Relay is open-source and self-hostable** — a paranoid user runs their own over VPN/Tailscale/etc. Documented guarantee in the README.
+2. **Mandatory TLS 1.3 on transport** — when the public relay is hosted, it will get WSS. No regression against a network attacker.
+3. **Ed25519 challenge-response** keeps authenticating peers (prevents identity squatting).
 
-O que se perde: relay (operador) vê conteúdo das mensagens. **Aceito no MVP**
-porque (a) MVP é beta fechado, (b) usuário sério hospeda o próprio relay,
-(c) re-ativar Noise depois é aditivo (shape do protocolo permanece igual).
+What is lost: the relay (operator) sees message content. **Accepted in the MVP**
+because (a) the MVP is a closed beta, (b) a serious user self-hosts their own relay,
+(c) re-enabling Noise later is additive (the protocol shape stays the same).
 
-> Revisão prevista quando MVP fechar e produto for validado: avaliar se vale
-> o esforço de religar Noise XX (provavelmente sim, mas com tooling de debug
-> existente — wire dump + loopback test). Ver `Próximos planos`.
+> Review planned when the MVP closes and the product is validated: evaluate whether it's
+> worth the effort to re-enable Noise XX (probably yes, but with debug
+> tooling in place — wire dump + loopback test). See `Next plans`.
 
 ---
 
-## Princípio
+## Principle
 
 > The outer envelope shape does NOT change. Only the content of `ct` stops being
-> ciphertext e passa a ser **base64 do JSON do inner envelope em claro**.
+> ciphertext and becomes **base64 of the inner envelope's JSON in plaintext**.
 
-Isso preserva:
+This preserves:
 
-- Toda a fixture de testes do `contracts/protocol.md`
-- Toda a lógica do relay (que nunca decifrou nada de qualquer jeito)
-- A possibilidade de religar Noise no futuro trocando apenas
-  `PlainPeerChannel` por `NoisePeerChannel` — sem mexer em transporte,
-  routing, ou inner schema
+- All test fixtures of `contracts/protocol.md`
+- All relay logic (which never decrypted anything anyway)
+- The possibility of re-enabling Noise in the future just by swapping
+  `PlainPeerChannel` for `NoisePeerChannel` — without touching transport,
+  routing, or inner schema
 
 ---
 
-## Estrutura esperada
+## Expected structure
 
-### Outer envelope (inalterado)
+### Outer envelope (unchanged)
 
 ```json
 {"peer": "<base64 ed25519 pk>", "ct": "<base64 JSON do inner>"}
 ```
 
-`ct` = `base64(JSON.stringify(inner))`. Sem cifra, sem MAC, sem nonce.
-Limite de 1 MiB mantido.
+`ct` = `base64(JSON.stringify(inner))`. No cipher, no MAC, no nonce.
+1 MiB limit kept.
 
-### Inner envelope (inalterado)
+### Inner envelope (unchanged)
 
-Mantém os 11 tipos atuais (`user_message`, `agent_chunk`, `tool_request`,
-etc). **Adição**: 2 novos tipos pra o handshake de pareamento de
-aplicação (substituem o Noise XX):
+Keeps the 11 current types (`user_message`, `agent_chunk`, `tool_request`,
+etc). **Addition**: 2 new types for the application pairing
+handshake (they replace Noise XX):
 
-| `type` | Direção | Campos | Descrição |
+| `type` | Direction | Fields | Description |
 |---|---|---|---|
-| `pair_request` | app → pi | `id`, `token`, `device_name` | App apresenta token do QR + nome legível do device |
-| `pair_ok` | pi → app | `in_reply_to`, `session_name` | Pi confirmou; pareamento persistido nos dois lados |
-| `pair_error` | pi → app | `in_reply_to`, `code`, `message` | Token inválido/consumido/expirado (códigos do `pairing.md`) |
+| `pair_request` | app → pi | `id`, `token`, `device_name` | App presents the QR token + readable device name |
+| `pair_ok` | pi → app | `in_reply_to`, `session_name` | Pi confirmed; pairing persisted on both sides |
+| `pair_error` | pi → app | `in_reply_to`, `code`, `message` | Invalid/consumed/expired token (codes from `pairing.md`) |
 
-Sem `safety number` — não há derivação criptográfica bilateral pra mostrar.
+No `safety number` — there is no bilateral cryptographic derivation to show.
 
-### QR payload (simplificado)
+### QR payload (simplified)
 
-| Campo | Tipo | Mudança |
+| Field | Type | Change |
 |---|---|---|
-| `t` | base64url 16B token efêmero | **mantém** |
-| `pk` | base64url 32B Curve25519 | **REMOVIDO** (era pra Noise XX) |
-| `epk` | base64url 32B Ed25519 | **mantém** — vira o único peer ID |
-| `r` | relay URL | **mantém** |
-| `n` | session name | **mantém** |
+| `t` | base64url 16B ephemeral token | **kept** |
+| `pk` | base64url 32B Curve25519 | **REMOVED** (was for Noise XX) |
+| `epk` | base64url 32B Ed25519 | **kept** — becomes the only peer ID |
+| `r` | relay URL | **kept** |
+| `n` | session name | **kept** |
 
-### Storage (simplificado)
+### Storage (simplified)
 
-App Keychain por pareamento — **mantém só Ed25519 do Pi e nome**:
+App Keychain per pairing — **keeps only the Pi's Ed25519 and name**:
 
 ```json
 {
@@ -88,139 +87,139 @@ App Keychain por pareamento — **mantém só Ed25519 do Pi e nome**:
 }
 ```
 
-Singleton Ed25519 do device: **mantém** (pra auth no relay).
+Device's singleton Ed25519: **kept** (for auth on the relay).
 
-Pi `peers.json` — **mantém só Ed25519 do app, nome e timestamp**.
+Pi `peers.json` — **keeps only the app's Ed25519, name and timestamp**.
 
 ---
 
-## O que SAI do código
+## What LEAVES the code
 
 ### `pi-extension/`
 - `src/pairing/noise-sha256.ts` — DELETE
-- `src/pairing/handshake.ts` — DELETE (substituído por validador de token simples)
-- `src/pairing/crypto.ts` — manter só helpers Ed25519; remover X25519, HKDF, emoji
-- `src/transport/peer_channel.ts` → reescrever como `PlainPeerChannel` (sem ChaCha)
+- `src/pairing/handshake.ts` — DELETE (replaced by a simple token validator)
+- `src/pairing/crypto.ts` — keep only Ed25519 helpers; remove X25519, HKDF, emoji
+- `src/transport/peer_channel.ts` → rewrite as `PlainPeerChannel` (no ChaCha)
 - `src/vendor.d.ts` — DELETE
 - `tools/noise_xx_diag.ts` — DELETE
-- `src/extension.test.ts` — remover testes de Noise/handshake; manter pair_request flow
-- `package.json` — remover dep `noise-protocol`
+- `src/extension.test.ts` — remove Noise/handshake tests; keep pair_request flow
+- `package.json` — remove dep `noise-protocol`
 
 ### `app/`
 - `lib/pairing/noise.dart` — DELETE
-- `lib/pairing/handshake.dart` — substituir por `pair_request_flow.dart` enxuto
-- `lib/pairing/crypto.dart` — manter Ed25519; remover X25519, HKDF, deriveSafetyBytes, emoji alphabet (256 const)
-- `lib/data/transport/peer_channel.dart` → reescrever como `PlainPeerChannel`
-- `lib/ui/pairing/widgets/safety_number_card.dart` (se existir) — DELETE
-- `lib/ui/pairing/` — remover tela de confirmação de safety; ir direto pra paired
+- `lib/pairing/handshake.dart` — replace with a lean `pair_request_flow.dart`
+- `lib/pairing/crypto.dart` — keep Ed25519; remove X25519, HKDF, deriveSafetyBytes, emoji alphabet (256 const)
+- `lib/data/transport/peer_channel.dart` → rewrite as `PlainPeerChannel`
+- `lib/ui/pairing/widgets/safety_number_card.dart` (if it exists) — DELETE
+- `lib/ui/pairing/` — remove the safety confirmation screen; go straight to paired
 - `tools/noise_xx_diag.dart` — DELETE
-- `pubspec.yaml` — manter `cryptography` (ainda usado pra Ed25519); reavaliar depois
+- `pubspec.yaml` — keep `cryptography` (still used for Ed25519); reevaluate later
 
 ### `relay/`
-- **Nenhuma mudança.** Relay já só roteia `{peer, ct}` opaco e faz auth Ed25519. Continua funcionando idêntico.
+- **No changes.** The relay already only routes opaque `{peer, ct}` and does Ed25519 auth. It keeps working identically.
 
 ### `.orchestration/contracts/`
-- `pairing.md` — reescrever (Wave 0): remover Noise XX, safety number, X25519, dois-pubkeys; adicionar `pair_request`/`pair_ok` flow
-- `protocol.md` — atualizar (Wave 0): semântica de `ct` vira "base64 do JSON inner em claro" sem nota de "futuro Noise"; adicionar 3 novos tipos (`pair_request`, `pair_ok`, `pair_error`)
+- `pairing.md` — rewrite (Wave 0): remove Noise XX, safety number, X25519, two pubkeys; add the `pair_request`/`pair_ok` flow
+- `protocol.md` — update (Wave 0): `ct` semantics becomes "base64 of the inner JSON in plaintext" without a "future Noise" note; add 3 new types (`pair_request`, `pair_ok`, `pair_error`)
 - `emoji_alphabet_256.txt` — DELETE
-- `fixtures/` — adicionar `pair_request.jsonl`, `pair_ok.jsonl`, `pair_error.jsonl`
+- `fixtures/` — add `pair_request.jsonl`, `pair_ok.jsonl`, `pair_error.jsonl`
 
 ---
 
-## Passos com critério de aceite
+## Steps with acceptance criteria
 
-### Wave 0 — Contratos (sequencial, prerequisito de tudo)
+### Wave 0 — Contracts (sequential, prerequisite for everything)
 
-Atualizar os 3 arquivos de contrato. **Tudo orquestrador-only** (não despacha pra agente).
+Update the 3 contract files. **All orchestrator-only** (don't dispatch to an agent).
 
-- [x] Reescrever `.orchestration/contracts/pairing.md` no shape novo (sem Noise)
-- [x] Atualizar `.orchestration/contracts/protocol.md` adicionando 3 tipos
-- [x] Apagar `.orchestration/contracts/emoji_alphabet_256.txt`
-- [x] Adicionar 3 fixtures: `pair_request.jsonl`, `pair_ok.jsonl`, `pair_error.jsonl`
+- [x] Rewrite `.orchestration/contracts/pairing.md` in the new shape (no Noise)
+- [x] Update `.orchestration/contracts/protocol.md` adding 3 types
+- [x] Delete `.orchestration/contracts/emoji_alphabet_256.txt`
+- [x] Add 3 fixtures: `pair_request.jsonl`, `pair_ok.jsonl`, `pair_error.jsonl`
 
-**Aceite Wave 0**: os 4 itens acima feitos, e os contratos lidos pelo usuário pra confirmar antes da Wave 1.
+**Wave 0 acceptance**: the 4 items above done, and the contracts read by the user to confirm before Wave 1.
 
-### Wave 1 — Subprojetos em paralelo (3 despachos)
+### Wave 1 — Subprojects in parallel (3 dispatches)
 
-Cada agente recebe o link pros contratos atualizados como única fonte de verdade.
+Each agent receives the link to the updated contracts as the only source of truth.
 
 #### W1.A — pi-extension
-- [x] Deletar arquivos Noise listados acima
-- [x] Reescrever `src/transport/peer_channel.ts` como `PlainPeerChannel`
-- [x] Reescrever fluxo de pair em `src/index.ts`
-- [x] Atualizar testes (`src/extension.test.ts`) — remover Noise/handshake suites; adicionar suite `pair_request flow`
-- [x] Remover `noise-protocol` do `package.json` + `pnpm-lock.yaml`
-- [x] `pnpm typecheck && pnpm build && pnpm test` → tudo verde (49 tests)
+- [x] Delete the Noise files listed above
+- [x] Rewrite `src/transport/peer_channel.ts` as `PlainPeerChannel`
+- [x] Rewrite the pair flow in `src/index.ts`
+- [x] Update tests (`src/extension.test.ts`) — remove Noise/handshake suites; add `pair_request flow` suite
+- [x] Remove `noise-protocol` from `package.json` + `pnpm-lock.yaml`
+- [x] `pnpm typecheck && pnpm build && pnpm test` → all green (49 tests)
 
 #### W1.B — app
-- [x] Deletar arquivos Noise listados acima
-- [x] Substituir `lib/pairing/handshake.dart` por `pair_request_flow.dart` enxuto
-- [x] Reescrever `lib/data/transport/peer_channel.dart` como `PlainPeerChannel`
-- [x] Remover `lib/ui/pairing/widgets/safety_number_card.dart` (não existia — equivalente em pairing_page.dart removido)
-- [x] Atualizar `PairingViewModel`: pular state de safety; após `pair_ok`, adotar canal direto
-- [x] Reduzir `lib/pairing/crypto.dart` — manter só Ed25519 (168 → 32 linhas)
-- [x] `flutter analyze && flutter test` → tudo verde (65 tests)
+- [x] Delete the Noise files listed above
+- [x] Replace `lib/pairing/handshake.dart` with a lean `pair_request_flow.dart`
+- [x] Rewrite `lib/data/transport/peer_channel.dart` as `PlainPeerChannel`
+- [x] Remove `lib/ui/pairing/widgets/safety_number_card.dart` (didn't exist — equivalent in pairing_page.dart removed)
+- [x] Update `PairingViewModel`: skip the safety state; after `pair_ok`, adopt the direct channel
+- [x] Reduce `lib/pairing/crypto.dart` — keep only Ed25519 (168 → 32 lines)
+- [x] `flutter analyze && flutter test` → all green (65 tests)
 
 #### W1.C — relay
-- [x] Confirmar que `relay/` não precisa de nenhuma mudança (smoke test passou)
-- [x] Atualizar comentários ou docstrings que mencionem "ciphertext Noise" → "payload base64 opaco"
-- [x] `cargo build && cargo test` → verde (10 tests)
+- [x] Confirm that `relay/` needs no changes (smoke test passed)
+- [x] Update comments or docstrings mentioning "ciphertext Noise" → "opaque base64 payload"
+- [x] `cargo build && cargo test` → green (10 tests)
 
-### Wave 2 — Roundtrip manual
+### Wave 2 — Manual roundtrip
 
-- [x] Build + start dos 3 lados
-- [x] Pareamento via QR funciona end-to-end → estado `paired` no Pi e tela de chat no app
-- [x] `user_message` do app aparece no Pi (já em modo `pi.sendUserMessage`)
-- [x] `agent_chunk` streaming chega no app
-- [x] `tool_request` (Bash) → approval card no app → `tool_result`
-- [x] Pi fecha (`/remote-pi stop`) → app vê offline em <5s
-- [x] App fecha → Pi continua em `started`; app reabre e reconecta sem novo QR (auto-listener no Pi aceita peer conhecido)
+- [x] Build + start of the 3 sides
+- [x] Pairing via QR works end-to-end → `paired` state on the Pi and chat screen in the app
+- [x] `user_message` from the app appears on the Pi (already in `pi.sendUserMessage` mode)
+- [x] Streaming `agent_chunk` arrives in the app
+- [x] `tool_request` (Bash) → approval card in the app → `tool_result`
+- [x] Pi closes (`/remote-pi stop`) → app sees offline in <5s
+- [x] App closes → Pi stays `started`; app reopens and reconnects without a new QR (the Pi's auto-listener accepts the known peer)
 
-### Wave 3 — Limpeza final
+### Wave 3 — Final cleanup
 
-- [ ] Atualizar `plan/03-protocol.md` DoD adicionando os 3 novos tipos
-- [ ] Atualizar `plan/04-pairing.md` marcando como "rollback executado pelo plano 06"
-- [ ] Atualizar `plan/05-mvp-features.md` DoD pendente (roundtrip)
-- [ ] Atualizar `README.md` raiz: parágrafo "Modelo de confiança" — mencionar que relay vê conteúdo no MVP e que produção self-hosta
-- [ ] Commit único cobrindo o rollback (segregado por subprojeto se for grande)
+- [ ] Update `plan/03-protocol.md` DoD adding the 3 new types
+- [ ] Update `plan/04-pairing.md` marking it as "rollback executed by plan 06"
+- [ ] Update `plan/05-mvp-features.md` pending DoD (roundtrip)
+- [ ] Update root `README.md`: "Trust model" paragraph — mention that the relay sees content in the MVP and that production self-hosts
+- [ ] Single commit covering the rollback (split by subproject if it's large)
 
 ---
 
 ## Definition of Done
 
-- [x] Wave 0 — 3 contratos atualizados + 3 fixtures novas
-- [x] Wave 1.A — pi-ext sem Noise, todos testes passando (49 ✓)
-- [x] Wave 1.B — app sem Noise, todos testes passando (65 ✓)
-- [x] Wave 1.C — relay confirmado intacto (10 ✓)
-- [x] Wave 2 — roundtrip manual 100% verde (pareamento + chat + approval + reconnect)
-- [ ] Wave 3 — planos antigos sinalizados + README atualizado
-- [x] Tasks #46, #47, #48, #49 marcadas como obsoletas (substituídas por este plano)
+- [x] Wave 0 — 3 contracts updated + 3 new fixtures
+- [x] Wave 1.A — pi-ext without Noise, all tests passing (49 ✓)
+- [x] Wave 1.B — app without Noise, all tests passing (65 ✓)
+- [x] Wave 1.C — relay confirmed intact (10 ✓)
+- [x] Wave 2 — manual roundtrip 100% green (pairing + chat + approval + reconnect)
+- [ ] Wave 3 — old plans flagged + README updated
+- [x] Tasks #46, #47, #48, #49 marked as obsolete (replaced by this plan)
 
 ---
 
-## Próximos planos
+## Next plans
 
-- **`plan/07-relay-deploy.md`** — onde hospedar o relay público (decisão "Em aberto" no 00-decisions). Inclui TLS 1.3 + cert pinning no app — agora ÚNICA camada de proteção contra MITM externo.
-- **`plan/08-revoke-multi-session.md`** — revoke + suporte a múltiplos pareamentos por device.
-- **`plan/09-e2e-restore.md`** *(opcional)* — religar Noise XX **com** ferramental adequado (loopback test + wire dump replay + lockstep log). Pré-requisito: MVP estável por 2+ semanas em uso real. Não bloquear MVP nele.
+- **`plan/07-relay-deploy.md`** — where to host the public relay ("Open" decision in 00-decisions). Includes TLS 1.3 + cert pinning in the app — now the ONLY layer of protection against external MITM.
+- **`plan/08-revoke-multi-session.md`** — revoke + support for multiple pairings per device.
+- **`plan/09-e2e-restore.md`** *(optional)* — re-enable Noise XX **with** proper tooling (loopback test + wire dump replay + lockstep log). Prerequisite: MVP stable for 2+ weeks in real use. Don't block the MVP on it.
 
 ---
 
-## Riscos e mitigações
+## Risks and mitigations
 
-| Risco | Mitigação |
+| Risk | Mitigation |
 |---|---|
-| Bug B do app (duplo-disparo pós-pair) persistir | Sem Noise o sintoma muda: app pode mandar `pair_request` duas vezes — Pi deve idempotentemente ignorar a segunda (token já consumido → `pair_error{code: token_consumed}`). Validar no test manual da Wave 2 |
-| Relay público (futuro) leakar conteúdo via logs | README explícito + linter no código do relay rejeitando `tracing::info!` que inclua `ct` |
-| Usuário sério achar "MVP sem E2E" inaceitável e abandonar | Mitigação dupla: (a) README destaca self-host trivial, (b) plano 09 documentado como roadmap claro pra ativar E2E |
-| Bug 49 (investigação do app) virar lixo | Reaproveitar diagnóstico pra ajustar `ConnectionManager.adopt` mesmo sem Noise — investigação não foi desperdício |
+| App's Bug B (double-dispatch post-pair) persisting | Without Noise the symptom changes: the app may send `pair_request` twice — the Pi must idempotently ignore the second (token already consumed → `pair_error{code: token_consumed}`). Validate in the Wave 2 manual test |
+| Public relay (future) leaking content via logs | Explicit README + linter in the relay code rejecting `tracing::info!` that includes `ct` |
+| A serious user finding "MVP without E2E" unacceptable and leaving | Double mitigation: (a) README highlights trivial self-host, (b) plan 09 documented as a clear roadmap to enable E2E |
+| Bug 49 (app investigation) becoming junk | Reuse the diagnosis to adjust `ConnectionManager.adopt` even without Noise — the investigation wasn't wasted |
 
 ---
 
 ## Why this plan is NOT redundant with 04
 
-O plano 04 *implementou* o E2E e parou no Wave 2 (roundtrip integrado).
-O plano 06 *reverte* aquele Wave 2 + Wave 1 do 04, redesenhando o
-contrato de pareamento sem cripto. **Não apaga** os arquivos do plano 04
-do `plan/` — eles continuam como registro histórico. Marcação textual
-("rollback executado pelo plano 06") preserva o histórico de decisões.
+Plan 04 *implemented* the E2E and stopped at Wave 2 (integrated roundtrip).
+Plan 06 *reverts* that Wave 2 + Wave 1 of 04, redesigning the
+pairing contract without crypto. **It does not delete** the plan 04 files
+from `plan/` — they remain as historical record. Textual marking
+("rollback executed by plan 06") preserves the decision history.

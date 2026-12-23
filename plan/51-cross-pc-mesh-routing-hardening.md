@@ -1,245 +1,245 @@
-# Plano 51 — Roteamento mesh cross-PC canônico
+# Plan 51 — Canonical cross-PC mesh routing
 
-**Status:** correções do review upstream validadas e aprovadas; rollout, publicação e deployment permanecem fora de escopo
-**Subprojetos:** `pi-extension/` e `relay/`
+**Status:** upstream review fixes validated and approved; rollout, publication and deployment remain out of scope
+**Subprojects:** `pi-extension/` and `relay/`
 
-## Contexto
+## Context
 
-O roteamento cross-PC usava nickname/prefixo como se fosse identidade técnica.
-Isso tornava a visão assimétrica entre máquinas: cada receptor podia conhecer um
-nickname diferente para a mesma Pi-key, causando destinos não roteáveis, spoofing
-de apresentação e timeouts sem diagnóstico confiável.
+Cross-PC routing used nickname/prefix as if it were technical identity.
+That made the view asymmetric across machines: each receiver could know a
+different nickname for the same Pi-key, causing unrouteable destinations,
+presentation spoofing and timeouts without reliable diagnosis.
 
-A correção separa duas coisas:
+The fix separates two things:
 
-- **identidade técnica:** chave pública Ed25519 canônica de 32 bytes;
-- **apresentação:** alias local calculado pelo receptor.
+- **technical identity:** the canonical 32-byte Ed25519 public key;
+- **presentation:** a local alias computed by the receiver.
 
-O Relay continua mediando o tráfego; não há P2P direto nem E2E. TLS protege o
-trânsito, mas o operador do Relay pode observar o conteúdo atual.
+The Relay still mediates traffic; there is no direct P2P nor E2E. TLS protects
+transit, but the Relay operator can observe current content.
 
-## Escopo
+## Scope
 
-- Canonicalizar identidade Pi/PC no Relay e na Extension.
-- Permitir a rota somente quando um blob corretamente assinado por um Owner
-  listar diretamente as duas Pi-keys; isso não prova que o Owner pareou ou
-  controla qualquer uma delas.
-- Gerar aliases locais determinísticos e não ambíguos.
-- Impedir que registro local forjado sombreie alias remoto conhecido, preservando
-  endereços Windows absolutos exatamente registrados como locais.
-- Entregar erros confiáveis do Relay sem alterar os status públicos.
-- Tornar leitura de topologia, SelfRevoke e deadlines fail-closed.
-- Fazer rollout Relay `0.3` primeiro e Extension `0.6` depois.
-- Manter por uma release o label wire legado aceito pelo upstream para reduzir a
-  janela mixed-version sem transformar label em identidade.
+- Canonicalize Pi/PC identity in the Relay and the Extension.
+- Allow a route only when a single blob correctly signed by an Owner
+  directly lists both Pi-keys; that does not prove the Owner paired with or
+  controls either one.
+- Generate deterministic, unambiguous local aliases.
+- Prevent a forged local registration from shadowing a known remote
+  alias, while preserving exactly-registered absolute Windows addresses as local.
+- Deliver reliable Relay errors without changing the public statuses.
+- Make topology reads, SelfRevoke and deadlines fail-closed.
+- Roll out Relay `0.3` first and Extension `0.6` afterwards.
+- Keep the legacy wire label accepted by upstream for one release to reduce the
+  mixed-version window without turning label into identity.
 
-## Fora de escopo
+## Out of scope
 
-- Alterações no app Android/iOS, Cockpit ou Site.
-- Mudança de pareamento, short IDs, room IDs ou formato de `peers.json`.
-- Migração ou mudança de schema do SQLite do Relay.
-- Floor anti-rollback persistente entre reinícios ou coordenação SelfRevoke
-  persistente entre processos; acompanhado em
+- Changes in the Android/iOS app, Cockpit or Site.
+- Pairing, short IDs, room IDs or `peers.json` format changes.
+- Relay SQLite migration or schema change.
+- Persistent anti-rollback floor across restarts or persistent SelfRevoke
+  coordination across processes; tracked in
   [#73](https://github.com/jacobaraujo7/remote_pi/issues/73).
-- Negociação de capabilities ou compatibilidade de labels além do shim limitado
-  de uma release aceito para este PR.
-- E2E encryption ou transporte P2P.
-- Publicação de imagem/pacote ou deployment automático.
+- Capability negotiation or label compatibility beyond the limited one-release
+  shim accepted for this PR.
+- E2E encryption or P2P transport.
+- Image/package publication or automatic deployment.
 
-## Estrutura esperada
+## Expected structure
 
 ### Relay
 
-- Um decoder compartilhado aceita somente chave Ed25519 de 32 bytes e produz
-  Base64 RFC 4648 padrão com padding.
-- O `pi_forward` usa a chave autenticada da conexão como `from_pc` e uma chave
-  canônica como `to_pc`.
-- A checagem de autorização considera a rota elegível quando um único blob
-  corretamente assinado lista diretamente origem e destino; isso não é prova de
-  pareamento ou controle pelo Owner.
-- Um membro malformado invalida a contribuição inteira daquele Owner.
-- Cache por remetente é limitado a 1.024 entradas, compartilha conjuntos
-  positivos, mantém single-flight e recupera locks envenenados sem panic.
-- Grants positivos expiram em até 60 segundos e misses negativos em 1 segundo.
-- Leituras SQLite completas saem do runtime assíncrono via `spawn_blocking`.
-- Erros reservados usam apenas `offline`, `not_authorized` ou `bad_envelope`.
+- A shared decoder accepts only the 32-byte Ed25519 key and produces
+  standard RFC 4648 Base64 with padding.
+- `pi_forward` uses the connection's authenticated key as `from_pc` and a
+  canonical key as `to_pc`.
+- The authorization check considers a route eligible when a single correctly
+  signed blob directly lists source and destination; that is not proof of
+  pairing or Owner control.
+- A malformed member invalidates that Owner's entire contribution.
+- Per-sender cache is limited to 1,024 entries, shares positive sets,
+  keeps single-flight and recovers poisoned locks without panic.
+- Positive grants expire within 60 seconds and negative misses in 1 second.
+- Full SQLite reads leave the async runtime via `spawn_blocking`.
+- Reserved errors use only `offline`, `not_authorized` or `bad_envelope`.
 
 ### Extension
 
-- Pi-key e Owner-key são normalizadas somente depois das verificações
-  criptográficas necessárias.
-- A topologia contém apenas irmãos de Owners válidos que incluem a Pi local.
-- Aliases são calculados localmente pelo receptor e nunca usados como prova de
-  identidade ou autorização.
-- O broker oferece alias remoto conhecido antes do fallback local; endereço
-  absoluto Windows exatamente registrado continua local mesmo com `:` de drive.
-- Registro exige `cwd` vazio legado ou path absoluto POSIX/Windows/UNC limitado e
-  sem NUL, CR ou LF.
-- Frames recebidos usam `from_pc` autenticado e renderizam `envelope.from` com o
-  alias local do receptor.
-- Apenas erros `_relay` com outer e grammar exatos liquidam operações pendentes.
-- Erros forjados continuam conteúdo comum e não ganham autoridade.
-- Leituras de topologia têm deadline finito e distinguem ausência autoritativa,
-  dado inválido e indisponibilidade.
-- SelfRevoke remove o registro bruto correto e desanexa o canal canônico ativo;
-  seu floor anti-rollback atual vale apenas durante a vida da instância.
+- Pi-key and Owner-key are normalized only after the required
+  cryptographic checks.
+- The topology contains only siblings of valid Owners that include the local Pi.
+- Aliases are computed locally by the receiver and never used as proof of
+  identity or authorization.
+- The broker offers the known remote alias before the local fallback; an
+  exactly-registered absolute Windows address stays local even with the `:` of
+  the drive.
+- Registration requires the legacy empty `cwd` or a bounded absolute
+  POSIX/Windows/UNC path without NUL, CR or LF.
+- Received frames use the authenticated `from_pc` and render `envelope.from`
+  with the receiver's local alias.
+- Only `_relay` errors with the exact outer shape and grammar settle pending operations.
+- Forged errors stay common content and gain no authority.
+- Topology reads have a finite deadline and distinguish authoritative absence,
+  invalid data and unavailability.
+- SelfRevoke removes the correct raw record and detaches the active canonical
+  channel; its current anti-rollback floor is valid only during the instance's life.
 
-## Contrato final
+## Final contract
 
-### Identidade canônica
+### Canonical identity
 
-A identidade é Base64 padrão com padding dos 32 bytes crus da chave Ed25519.
-Entradas URL-safe ou sem padding podem ser aceitas para normalização, mas toda
-comparação e saída técnica usa a forma canônica.
+Identity is standard Base64 with padding of the 32 raw bytes of the Ed25519 key.
+URL-safe or unpadded input may be accepted for normalization, but every
+comparison and technical output uses the canonical form.
 
-Nicknames, aliases e prefixes nunca substituem a chave técnica.
+Nicknames, aliases and prefixes never replace the technical key.
 
-### Aliases locais
+### Local aliases
 
-- Bytes UTF-8 fora de `[A-Za-z0-9._-]` são codificados como `%HH` maiúsculo.
-- `~<prefixo-base64url-da-chave>` resolve colisões.
-- O prefixo cresce de forma adaptativa até ficar único.
-- Ausência de nickname usa `pc-<prefixo-da-chave>`.
-- Cada receptor pode renderizar aliases diferentes para a mesma chave.
+- UTF-8 bytes outside `[A-Za-z0-9._-]` are encoded as uppercase `%HH`.
+- `~<base64url-prefix-of-the-key>` resolves collisions.
+- The prefix grows adaptively until unique.
+- Absence of nickname uses `pc-<key-prefix>`.
+- Each receiver can render different aliases for the same key.
 
-### Autorização
+### Authorization
 
-A implementação permite `A → B` somente quando encontra um blob corretamente
-assinado por um Owner que lista A e B diretamente. Isso verifica assinatura e
-conteúdo, mas não prova que o Owner pareou ou controla qualquer Pi. Blobs `{A,B}`
-e `{B,C}` não autorizam `A → C`. Uma contribuição com qualquer membro inválido
-não concede autorização.
+The implementation allows `A → B` only when it finds a blob correctly signed by
+an Owner that directly lists A and B. That verifies signature and
+content, but does not prove the Owner paired with or controls any Pi. `{A,B}`
+and `{B,C}` blobs do not authorize `A → C`. A contribution with any invalid member
+grants no authorization.
 
 ### Cache
 
-- TTL positivo máximo: 60 segundos.
-- Miss negativo por remetente: 1 segundo para coalescer bursts sem revarrer toda
-  a tabela a cada alvo inexistente.
-- Máximo de 1.024 remetentes, com prune por expiração e eviction do mais antigo.
-- Falhas e storage indisponível nunca viram grant positivo cacheado.
+- Maximum positive TTL: 60 seconds.
+- Per-sender negative miss: 1 second to coalesce bursts without rescanning the whole
+  table on every nonexistent target.
+- Maximum 1,024 senders, with prune by expiration and oldest eviction.
+- Failures and unavailable storage never become a cached positive grant.
 
-### Endereçamento
+### Addressing
 
-O endereço público é `[<alias-local>:]<cwd>@<agent>`. Chamadores devem copiar o
-valor completo de `list_peers` sem parsear, reconstruir, decodificar ou alterar
-case. Alias remoto conhecido vence registro local forjado; endereço absoluto
-Windows exatamente registrado permanece local.
+The public address is `[<local-alias>:]<cwd>@<agent>`. Callers must copy the
+full `list_peers` value without parsing, reconstructing, decoding or altering case. Known remote alias
+wins over forged local registration; an exactly-registered absolute Windows
+address remains local.
 
-### Erros e ACK
+### Errors and ACK
 
-Status públicos permanecem:
+Public statuses remain:
 
-- `received` para entrega aceita;
-- `denied` para `not_authorized` ou `bad_envelope` confiável;
-- `timeout` para `offline` confiável ou silêncio real;
-- `sent` para broadcast sem ACK.
+- `received` for accepted delivery;
+- `denied` for reliable `not_authorized` or `bad_envelope`;
+- `timeout` for reliable `offline` or real silence;
+- `sent` for broadcast without ACK.
 
-Apenas um outer autenticado de `_relay`, com envelope reservado válido, reason
-fechado e UUID correlacionável, pode liquidar pending state. O sender do ACK deve
-corresponder ao destino registrado e settlement ocorre no máximo uma vez. Somente
-nesse caminho confiável, a Extension nova normaliza o ID legado lowercase de 32
-hex do Relay antigo; envelopes comuns continuam exigindo UUID estrito.
+Only an authenticated outer from `_relay`, with a valid reserved envelope, a closed
+reason and a correlatable UUID, can settle pending state. The ACK sender must
+match the registered destination and settlement occurs at most once. Only on
+that reliable path, the new Extension normalizes the Relay old's legacy lowercase
+32-hex ID; common envelopes keep requiring a strict UUID.
 
-### Topologia e SelfRevoke
+### Topology and SelfRevoke
 
-- Leitura estrita bem-sucedida é a única evidência autoritativa.
-- Storage indisponível nunca significa conjunto vazio.
-- Ausência autoritativa remove confiança; dados inválidos são isolados.
-- Reconciliação de Owners ativos desanexa canais privados revogados.
-- Uma re-pair concorrente válida não pode ser apagada por remoção obsoleta.
-- O floor anti-rollback em memória reinicia com o processo; `issued_at` é
-  informativo e membership não expira. Assim, membership anterior à revogação
-  pode ser repetida após restart. Persistência segura fica fora deste plano e é
-  acompanhada em [#73](https://github.com/jacobaraujo7/remote_pi/issues/73).
+- A successful strict read is the only authoritative evidence.
+- Unavailable storage never means an empty set.
+- Authoritative absence removes trust; invalid data is isolated.
+- Active Owner reconciliation detaches revoked private channels.
+- A valid concurrent re-pair cannot be erased by a stale removal.
+- The in-memory anti-rollback floor restarts with the process; `issued_at` is
+  informational and membership does not expire. Thus, pre-revocation
+  membership can be repeated after restart. Safe persistence is outside this plan and is
+  tracked in [#73](https://github.com/jacobaraujo7/remote_pi/issues/73).
 
-## Passos e critérios de aceite
+## Steps and acceptance criteria
 
-### 1. Relay canônico
+### 1. Canonical Relay
 
-- Validar hello, membership e forwarding na mesma fronteira de 32 bytes.
-- Cobrir Base64 padrão/URL-safe, padding, comprimento e caracteres inválidos.
-- Provar autorização direta, não transitiva e independente da ordem dos Owners.
-- Provar invalidade completa da contribuição com membro malformado.
-- Provar TTL, refresh em miss e grammar exata de erros.
+- Validate hello, membership and forwarding at the same 32-byte boundary.
+- Cover standard/URL-safe Base64, padding, length and invalid characters.
+- Prove direct, non-transitive authorization independent of the Owners' order.
+- Prove full invalidation of the contribution with a malformed member.
+- Prove TTL, refresh on miss and the exact error grammar.
 
-**Aceite:** testes unitários e integração do Relay passam; fmt, clippy e release
-build passam; nenhum payload, chave ou assinatura é logado.
+**Acceptance:** Relay unit and integration tests pass; fmt, clippy and release
+build pass; no payload, key or signature is logged.
 
-### 2. Extension canônica
+### 2. Canonical Extension
 
-- Implementar aliases determinísticos e bijetivos por chave.
-- Dar precedência a alias remoto conhecido sem quebrar endereço local absoluto
-  Windows exatamente registrado.
-- Normalizar inbound pelo `from_pc` autenticado.
-- Implementar deadline finito e classificação estrita de leitura.
-- Preservar status públicos e settlement confiável de erros.
+- Implement deterministic, bijective aliases per key.
+- Give precedence to a known remote alias without breaking an exactly-registered
+  absolute Windows local address.
+- Normalize inbound by the authenticated `from_pc`.
+- Implement a finite deadline and strict read classification.
+- Preserve public statuses and reliable error settlement.
 
-**Aceite:** testes de encoding, topology, broker remoto, envelope, tools, MCP e
-round trip passam sem alterar pareamento, room ID ou storage schema.
+**Acceptance:** encoding, topology, remote broker, envelope, tools, MCP and
+round-trip tests pass without changing pairing, room ID or storage schema.
 
-### 3. Revogação e reconciliação
+### 3. Revocation and reconciliation
 
-- Remover o registro bruto correspondente sem normalizar o arquivo inteiro.
-- Desanexar o canal pela identidade canônica.
-- Reconciliar Owners ativos somente após snapshot estrito autoritativo.
-- Preservar estado em outage/invalidade não autoritativa.
+- Remove the matching raw record without normalizing the whole file.
+- Detach the channel by canonical identity.
+- Reconcile active Owners only after an authoritative strict snapshot.
+- Preserve state on outage/non-authoritative invalidity.
 
-**Aceite:** ausência, malformed isolation, outage retention e re-pair race têm
-regressões públicas/duráveis.
+**Acceptance:** absence, malformed isolation, outage retention and re-pair race have
+public/durable regressions.
 
-### 4. Compatibilidade e rollout
+### 4. Compatibility and rollout
 
-- Atualizar primeiro o Relay para `0.3`; Extensions antigas podem consumir os
-  erros UUID do Relay novo. Depois coordenar a atualização dos participantes
-  Extension/MCP capazes de liderar para `0.6` e minimizar Extensions antigas e
-  novas misturadas.
-- A Extension nova aceita o ID legado apenas no erro `_relay` confiável para Relay
-  antigo ou rollback do Relay; isso não é a razão de Relay-first ser seguro.
-- Por uma release, o wire usa o nickname assinado bruto selecionado ou, ausente,
-  os primeiros 8 caracteres da Pi-key canônica Base64 padrão com padding. O shim
-  cobre mixed-version com visões iguais, únicas e sem `:`; delimitadores,
-  colisões ou visões divergentes podem ser descartados silenciosamente pela
-  Extension antiga. Atualizar todos os participantes Extension/MCP na mesma
-  janela de manutenção.
-- Rollout, rollback e qualquer validação física/de hardware são ações operacionais
-  separadas, sem alegação de entrega neste plano.
+- Update the Relay to `0.3` first; old Extensions can consume the new Relay's
+  UUID errors. Then coordinate updating the Extension/MCP participants
+  able to lead to `0.6` and minimize old and new Extensions mixed.
+- The new Extension accepts the legacy ID only on the reliable `_relay`
+  error toward an old Relay or Relay rollback; that is not the reason Relay-first is safe.
+- For one release, the wire uses the raw signed nickname selected or, absent,
+  the first 8 characters of the canonical Base64 standard-with-padding Pi-key. The shim
+  covers mixed-version with equal, unique views without `:`; delimiters,
+  collisions or divergent views can be silently dropped by the
+  old Extension. Update all Extension/MCP participants in the same
+  maintenance window.
+- Rollout, rollback and any physical/hardware validation are separate
+  operational actions, with no delivery claim in this plan.
 
-**Aceite:** validações automatizadas nova↔nova e os casos cobertos nova↔antiga
-passam; não há alegação de implantação, hardware ou interoperabilidade completa
-de labels mistos.
+**Acceptance:** automated new↔new validations and the covered new↔old cases
+pass; there is no claim of deployment, hardware or full mixed-label
+interoperability.
 
-### 5. Limpeza de escopo
+### 5. Scope cleanup
 
-- Remover contratos e planos duplicados.
-- Restaurar short IDs públicos de pareamento ao prefixo EPK existente.
-- Manter somente testes de comportamento público, regressões reais e contratos
-  de segurança; remover matrizes de estado privado, wording e callback order.
-- Centralizar detalhes técnicos em `PROTOCOL.md` e manter READMEs concisos.
+- Remove duplicated contracts and plans.
+- Restore pairing public short IDs to the existing EPK prefix.
+- Keep only public-behavior tests, real regressions and security
+  contracts; remove private-state matrices, wording and callback order.
+- Centralize technical details in `PROTOCOL.md` and keep READMEs concise.
 
-**Aceite:** diff final não contém mudança mobile/schema/pairing, testes
-exploratórios ou documentação operacional duplicada.
+**Acceptance:** the final diff contains no mobile/schema/pairing change,
+exploratory tests or duplicated operational documentation.
 
 ## Definition of Done
 
-- [x] Identidade técnica canônica implementada e validada nos dois lados.
-- [x] Aliases receiver-local e precedência segura implementados e validados.
-- [x] Autorização direta, invalidade da contribuição e cache limitado validados.
-- [x] Erros confiáveis, ACK vinculado ao destino e roster limitado validados.
-- [x] Topologia estrita, SelfRevoke e floor em memória validados sem alegar
-  persistência entre reinícios.
-- [x] Extension `0.6.0` passa testes, typecheck e build.
-- [x] Relay `0.3.0` passa fmt, testes, Clippy estrito e release build.
-- [x] Documentação estabelece Relay-first e descreve o trust model sem provar
-  pareamento pelo simples conteúdo do blob.
-- [x] Testes alterados são regressões duráveis e não gates de implementação.
-- [x] Duas revisões independentes não encontram blocker/high/medium.
-- [x] Correções são aprovadas antes de commit e push.
+- [x] Canonical technical identity implemented and validated on both sides.
+- [x] Receiver-local aliases and safe precedence implemented and validated.
+- [x] Direct authorization, contribution invalidation and bounded cache validated.
+- [x] Reliable errors, ACK bound to destination and bounded roster validated.
+- [x] Strict topology, SelfRevoke and in-memory floor validated without claiming
+  persistence across restarts.
+- [x] Extension `0.6.0` passes tests, typecheck and build.
+- [x] Relay `0.3.0` passes fmt, tests, strict Clippy and release build.
+- [x] Documentation establishes Relay-first and describes the trust model without proving
+  pairing from blob content alone.
+- [x] Changed tests are durable regressions and not implementation gates.
+- [x] Two independent reviews find no blocker/high/medium.
+- [x] Fixes are approved before commit and push.
 
-## Próximos passos
+## Next steps
 
-O shim mixed-version limitado foi aceito pelo upstream e incorporado neste plano.
-Validação final, revisões independentes e aprovação para commit/push foram
-concluídas. Floor persistente continua adiado e acompanhado em
+The limited mixed-version shim was accepted upstream and incorporated into this plan.
+Final validation, independent reviews and approval for commit/push were
+completed. Persistent floor remains deferred and tracked in
 [#73](https://github.com/jacobaraujo7/remote_pi/issues/73); capability negotiation
-permanece trabalho separado. Publicação, deployment, rollback e hardening do
-verificador de artefatos continuam ações separadas.
+remains separate work. Publication, deployment, rollback and hardening of the
+artifact verifier remain separate actions.

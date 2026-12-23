@@ -1,279 +1,279 @@
-# Plano 25 — PC-mesh bootstrap: cross-PC session routing
+# Plan 25 — PC-mesh bootstrap: cross-PC session routing
 
-Objetivo: estender o **broker UDS local** (plano/19) pra alcançar sessões em **outros PCs do mesmo Owner**, usando o relay como transporte de envelopes Pi-to-Pi. Quando o PC-A precisa falar com uma sessão, ele decide entre UDS (local) ou relay forward (remoto) de forma transparente — o envelope é o mesmo.
+Goal: extend the **local UDS broker** (plan/19) to reach sessions on **other PCs of the same Owner**, using the relay as Pi-to-Pi envelope transport. When PC-A needs to talk to a session, it decides between UDS (local) or relay forward (remote) transparently — the envelope is the same.
 
-Esta é a **terceira pavimentação** da visão PC-mesh:
-- plan/23 = Owner-key cross-device (identidade compartilhada)
-- plan/24 = mesh_versions assinada (cartório de membership)
-- **plan/25 (este) = sessões cross-PC via envelope forwarding**
+This is the **third paving** of the PC-mesh vision:
+- plan/23 = Owner-key cross-device (shared identity)
+- plan/24 = signed mesh_versions (membership notary)
+- **plan/25 (this one) = cross-PC sessions via envelope forwarding**
 
-PC-to-PC direto (WebRTC/QUIC) continua fora do escopo. Relay é o único transporte cross-PC nesta rodada.
+Direct PC-to-PC (WebRTC/QUIC) stays out of scope. The relay is the only cross-PC transport in this round.
 
 ---
 
-## Pré-existências que tornam isso barato
+## Pre-existing pieces that make this cheap
 
-| Peça | Onde | O que faz |
+| Piece | Where | What it does |
 |---|---|---|
-| Broker UDS local | `pi-extension/src/session/broker.ts` | Aceita peers locais via UDS; roteia envelope `{from, to, id, re, body}`; já tem `list_peers`, `peer_joined`, `peer_left`, `broadcast` |
-| Envelope JSONL | `pi-extension/src/session/envelope.ts` | Schema imutável de 5 campos; UUID v7 ordenável por tempo |
-| Leader election | `pi-extension/src/session/leader_election.ts` | Um broker por máquina (vencedor da CWD lock) |
-| Multi-Pi no app | já operável em produção | App tem N pareamentos com PCs distintos; vê sessões de cada |
-| mesh_versions assinada | `relay/src/mesh/` + `app/lib/data/mesh/` | Relay sabe que Pi-A e Pi-B pertencem ao mesmo Owner (membership verificável via Ed25519) |
-| WS Pi↔Relay autenticada | `relay/src/handlers/peer.rs` + `pi-extension/src/transport/relay_client.ts` | Cada Pi já tem canal vivo com o relay; auth por Pi-pubkey |
+| Local UDS broker | `pi-extension/src/session/broker.ts` | Accepts local peers via UDS; routes envelope `{from, to, id, re, body}`; already has `list_peers`, `peer_joined`, `peer_left`, `broadcast` |
+| JSONL envelope | `pi-extension/src/session/envelope.ts` | Immutable 5-field schema; UUID v7 time-sortable |
+| Leader election | `pi-extension/src/session/leader_election.ts` | One broker per machine (winner of the CWD lock) |
+| Multi-Pi in the app | already operable in production | App has N pairings with distinct PCs; sees sessions of each |
+| Signed mesh_versions | `relay/src/mesh/` + `app/lib/data/mesh/` | Relay knows Pi-A and Pi-B belong to the same Owner (membership verifiable via Ed25519) |
+| Authenticated WS Pi↔Relay | `relay/src/handlers/peer.rs` + `pi-extension/src/transport/relay_client.ts` | Each Pi already has a live channel with the relay; auth by Pi-pubkey |
 
-**O que falta**: dar ao broker um segundo "tipo de peer" (peers remotos, atingíveis via relay) e ao relay uma rota nova de "envelope forward entre Pis-irmãos".
-
----
-
-## Insight central
-
-O `Broker._resolveTargets(env)` hoje resolve `env.to` no map local de peers UDS. Pra cross-PC, basta:
-
-1. **Naming**: introduzir endereço composto `<pc_label>:<peer_name>` (ex.: `casa:sess-3`). PC local resolve `pc_label == self` → UDS; `pc_label != self` → relay forward
-2. **Inventário**: cada PC publica seu `peerNames()` pra Pis-irmãos via relay. Broker local mantém cache `remotePeers: Map<pc_label, string[]>`
-3. **list_peers cross-PC**: agora retorna locais + remotos, todos com prefixo, deixando explícito quem mora onde
-4. **Forward**: relay aceita envelope com `to_pc: pc_pubkey` (autenticação implícita: ambos Pis na mesma mesh_versions) e entrega pra WS do Pi-B
-
-Nenhuma mudança no schema do envelope. Nenhuma mudança no protocolo agent-network entre peers locais. Só mais um "tipo de transport" sob a mesma abstração.
+**What is missing**: give the broker a second "peer type" (remote peers, reachable via relay) and give the relay a new "envelope forward between sibling Pis" route.
 
 ---
 
-## Identificação cross-PC + injeção UDS
+## Central insight
 
-Duas decisões que afetam toda a arquitetura: **como o destino sabe quem enviou** (pra poder responder) e **como o envelope vindo do relay entra no broker local**.
+`Broker._resolveTargets(env)` today resolves `env.to` in the local map of UDS peers. For cross-PC, all it takes is:
 
-### Reescrita de `from` no sender
+1. **Naming**: introduce a composite address `<pc_label>:<peer_name>` (e.g. `casa:sess-3`). Local PC resolves `pc_label == self` → UDS; `pc_label != self` → relay forward
+2. **Inventory**: each PC publishes its `peerNames()` to sibling Pis via relay. Local broker keeps a cache `remotePeers: Map<pc_label, string[]>`
+3. **list_peers cross-PC**: now returns local + remote, all prefixed, making it explicit who lives where
+4. **Forward**: relay accepts an envelope with `to_pc: pc_pubkey` (implicit authentication: both Pis in the same mesh_versions) and delivers to Pi-B's WS
 
-Hoje o broker força `env.from = conn.name` ao receber via UDS (defesa anti-spoof entre peers locais). Pra cross-PC, o **broker_remote do sender** prefixa o `from` com o próprio `pc_label` antes de empacotar pro relay:
+No change to the envelope schema. No change to the agent-network protocol between local peers. Just one more "transport type" under the same abstraction.
+
+---
+
+## Cross-PC identification + UDS injection
+
+Two decisions that affect the whole architecture: **how the destination knows who sent it** (so it can reply) and **how the envelope coming from the relay enters the local broker**.
+
+### Rewriting `from` at the sender
+
+Today the broker forces `env.from = conn.name` when receiving via UDS (anti-spoof defense between local peers). For cross-PC, the sender's **broker_remote** prefixes `from` with its own `pc_label` before packaging for the relay:
 
 ```
-Sessão escreve no UDS:        {from:"sess-3", to:"trab:agent-1", ...}
-Broker_A força from:          {from:"sess-3", to:"trab:agent-1", ...}   (idempotente)
-broker_remote_A reescreve:    {from:"casa:sess-3", to:"trab:agent-1", ...}
-Wrapper do relay:             {type:"pi_envelope", to_pc:"K_B", envelope:{...}}
+Session writes on the UDS:      {from:"sess-3", to:"trab:agent-1", ...}
+Broker_A forces from:           {from:"sess-3", to:"trab:agent-1", ...}   (idempotent)
+broker_remote_A rewrites:       {from:"casa:sess-3", to:"trab:agent-1", ...}
+Relay wrapper:                  {type:"pi_envelope", to_pc:"K_B", envelope:{...}}
 ```
 
-### Wrapper do relay carrega identidade técnica
+### Relay wrapper carries technical identity
 
-Pi-A se autentica no relay via WS com Pi-pubkey-A. Quando manda `pi_envelope`, o relay anexa `from_pc: <pubkey-a>` no `pi_envelope_in` entregue a Pi-B:
+Pi-A authenticates on the relay via WS with Pi-pubkey-A. When it sends `pi_envelope`, the relay appends `from_pc: <pubkey-a>` to the `pi_envelope_in` delivered to Pi-B:
 
 ```
 Relay → Pi-B:  {type:"pi_envelope_in", from_pc:"K_A", envelope:{from:"casa:sess-3", to:"trab:agent-1", ...}}
 ```
 
-O `from_pc` é **ground truth técnico** (pubkey verificada pelo relay). O `envelope.from` é **address legível** que vai pro destino. Ambos coexistem no wire mas só `envelope` é injetado no broker.
+`from_pc` is **technical ground truth** (pubkey verified by the relay). `envelope.from` is the **readable address** that goes to the destination. Both coexist on the wire but only `envelope` is injected into the broker.
 
-### Anti-spoof na recepção
+### Anti-spoof on reception
 
-broker_remote_B confere: `envelope.from` começa com o prefixo `<pc_label>:` correspondente a `from_pc`? Resolve via cache de siblings (`K_A → "casa"`). Se não bater (sender mentiu sobre seu próprio prefix), drop + log. Defesa contra Pi malicioso ou compromised que tente se passar por outro PC do mesh.
+broker_remote_B checks: does `envelope.from` start with the prefix `<pc_label>` corresponding to `from_pc`? Resolves via the siblings cache (`K_A → "casa"`). If it doesn't match (the sender lied about its own prefix), drop + log. Defense against a malicious or compromised Pi trying to impersonate another PC of the mesh.
 
-### Strip de prefixo + injeção privilegiada
+### Strip prefix + privileged injection
 
-Antes de injetar no broker local, broker_remote_B remove o prefixo do `to` (sessão local não precisa saber seu próprio `pc_label`):
+Before injecting into the local broker, broker_remote_B removes the prefix from `to` (the local session doesn't need to know its own `pc_label`):
 
 ```
-Recebido:        {from:"casa:sess-3", to:"trab:agent-1", ...}
-Injetado:        {from:"casa:sess-3", to:"agent-1",      ...}
+Received:        {from:"casa:sess-3", to:"trab:agent-1", ...}
+Injected:        {from:"casa:sess-3", to:"agent-1",      ...}
 ```
 
-Injeção via `Broker.injectFromRemote(env)` — método novo que **pula** a regra `force from = conn.name`. Justificativa: essa regra é defesa anti-spoof entre peers UDS locais (que poderiam mentir sobre `from`); cross-PC tem sua própria defesa via `from_pc` do wrapper.
+Injection via `Broker.injectFromRemote(env)` — a new method that **skips** the `force from = conn.name` rule. Justification: that rule is anti-spoof defense between local UDS peers (who could lie about `from`); cross-PC has its own defense via the wrapper's `from_pc`.
 
-### Reply é trivial
+### Reply is trivial
 
-`agent-1` em PC-B quer responder:
+`agent-1` on PC-B wants to reply:
 
 ```
 {from:"agent-1", to:"casa:sess-3", id:"r1", re:"u1", ...}
 ```
 
-Broker_B vê prefixo `casa:` → handoff broker_remote_B → reescreve `from:"trab:agent-1"` → relay → broker_remote_A → injeta → `sess-3` recebe. Sem lógica nova — o prefixo que veio no `from` original do A já é o address de resposta correto.
+Broker_B sees prefix `casa:` → handoff to broker_remote_B → rewrites `from:"trab:agent-1"` → relay → broker_remote_A → injects → `sess-3` receives. No new logic — the prefix that came in A's original `from` is already the correct reply address.
 
 ### Audit
 
-`audit.jsonl` marca envelopes cross-PC com campo extra `via:"relay"`. Local continua sem essa marca. Permite distinguir caminho em debug.
+`audit.jsonl` marks cross-PC envelopes with an extra field `via:"relay"`. Local stays without that mark. Lets you distinguish the path in debugging.
 
 ---
 
-## ACK protocol — `send` com sinal de entrega
+## ACK protocol — `send` with delivery signal
 
-Evolução do protocolo agent-network (plano/19) que **beneficia UDS local também**, não só cross-PC. Sem ela, sender só sabe "broker aceitou", não "peer está disponível pra processar". Implementamos aqui porque o broker_remote (Wave B) precisa reportar status corretamente desde o início — adicionar depois seria retrabalho.
+Evolution of the agent-network protocol (plan/19) that **also benefits local UDS**, not just cross-PC. Without it, the sender only knows "broker accepted", not "peer is available to process". We implement it here because broker_remote (Wave B) needs to report status correctly from the start — adding it later would be rework.
 
-### Motivação
+### Motivation
 
-Tools hoje:
-- `agent_send` — fire-and-forget. Retorna `{ok:true}` quando o broker enfileirou. Sender não sabe se peer recebeu, processou ou está vivo
-- `agent_request` — send + wait reply (correlation por `re`). Bloqueia o turn do LLM até o peer responder ou timeout
+Tools today:
+- `agent_send` — fire-and-forget. Returns `{ok:true}` when the broker enqueued. Sender doesn't know if the peer received, processed, or is alive
+- `agent_request` — send + wait reply (correlation via `re`). Blocks the LLM's turn until the peer replies or timeout
 
-Problemas:
-- Duplicação confusa pro LLM (qual usar?)
-- Sem sinal de "estou ocupado" — coordenação cooperativa impossível
-- `request` ocupa o turn do LLM **esperando** — caro e bloqueante
+Problems:
+- Confusing duplication for the LLM (which to use?)
+- No "I'm busy" signal — cooperative coordination impossible
+- `request` occupies the LLM's turn **waiting** — expensive and blocking
 
-### Modelo proposto
+### Proposed model
 
-**Uma única tool `agent_send`** que aguarda um **ACK rápido** (não a resposta de conteúdo) e retorna o status:
+**A single tool `agent_send`** that waits for a **fast ACK** (not the content reply) and returns the status:
 
-| Status | Significado | Quando |
+| Status | Meaning | When |
 |---|---|---|
-| `received` | Peer está livre e vai processar a mensagem em breve | Wrapper TS detecta sessão idle, marca turn_in_progress, enfileira pro LLM |
-| `busy` | Peer está em meio a um turn — mensagem **descartada** | Wrapper detecta turn_in_progress=true |
-| `denied` | Peer recusou a mensagem | Hoje gancho só (sem código real); futuro: blacklist via `~/.pi/remote/blacklist.json` |
+| `received` | Peer is free and will process the message shortly | TS wrapper detects an idle session, marks turn_in_progress, enqueues for the LLM |
+| `busy` | Peer is mid-turn — message **discarded** | Wrapper detects turn_in_progress=true |
+| `denied` | Peer refused the message | Today hook only (no real code); future: blacklist via `~/.pi/remote/blacklist.json` |
 
-ACK é gerado pelo **wrapper TypeScript do Pi**, não pelo LLM. Não custa token, não exige turn. Tempo de resposta: microssegundos local, ms cross-PC.
+The ACK is generated by the **Pi's TypeScript wrapper**, not by the LLM. Costs no tokens, requires no turn. Response time: microseconds local, ms cross-PC.
 
-### Reply de conteúdo é assíncrona e usa o mesmo `send`
+### Content reply is asynchronous and uses the same `send`
 
-Quando peer eventualmente processa a mensagem (no seu próprio turn natural), responde com **outro `send`** marcando `re:<id-original>`. Sender vê a reply na inbox no próximo turn dele. Sem `agent_wait`, sem `agent_request`.
+When the peer eventually processes the message (in its own natural turn), it replies with **another `send`** marking `re:<original-id>`. Sender sees the reply in the inbox on its next turn. No `agent_wait`, no `agent_request`.
 
 ```
 A.send({to:"B", body:"X?", id:"u1"}) → wait ACK (5s)
-                                     → received {via UDS ou relay}
-A continua seu turn imediatamente
+                                     → received {via UDS or relay}
+A continues its turn immediately
 
-(turn natural de B, eventualmente)
-LLM_B vê u1 na inbox → processa → B.send({to:"A", body:"42", re:"u1"})
+(B's natural turn, eventually)
+LLM_B sees u1 in inbox → processes → B.send({to:"A", body:"42", re:"u1"})
 
-(próximo turn de A)
-LLM_A vê reply na inbox com re:u1 → correlaciona com seu envio
+(A's next turn)
+LLM_A sees reply in inbox with re:u1 → correlates with its own send
 ```
 
-Se B nunca responder, A simplesmente nunca vê reply. Sem timeout artificial — skill orienta "se a resposta não veio em N turns, considera perdida".
+If B never replies, A simply never sees a reply. No artificial timeout — the skill guides "if the answer didn't come in N turns, consider it lost".
 
-### Invariantes do wrapper
+### Wrapper invariants
 
-1. **Mutex de turn**: `busy=true` no início do turn (LLM pensando OU tool em execução); `busy=false` quando turn termina
-2. **Atomicidade**: check-and-mark é atômico. Duas mensagens simultâneas em sessão idle → primeira ganha `received`, segunda ganha `busy`
-3. **Drop em busy**: mensagem descartada (não enfileirada). Sender é dono do retry
-4. **Received = compromisso**: wrapper só responde received se vai entregar pro LLM no próximo ciclo
-5. **ACK timeout = 5s default**. Wrapper responde em ms; 5s é folga absoluta. Cross-PC pode bumpar pra 10s se a latência do relay justificar (parametrizável)
+1. **Turn mutex**: `busy=true` at turn start (LLM thinking OR tool executing); `busy=false` when the turn ends
+2. **Atomicity**: check-and-mark is atomic. Two simultaneous messages to an idle session → the first gets `received`, the second gets `busy`
+3. **Drop on busy**: message discarded (not enqueued). Sender owns the retry
+4. **Received = commitment**: wrapper only answers received if it will deliver to the LLM on the next cycle
+5. **ACK timeout = 5s default**. Wrapper responds in ms; 5s is absolute slack. Cross-PC can bump to 10s if relay latency justifies it (parametrizable)
 
-### Política de retry (skill agent-network)
+### Retry policy (agent-network skill)
 
-Sender LLM aprende via skill:
+Sender LLM learns via skill:
 
-| Status recebido | Ação recomendada |
+| Received status | Recommended action |
 |---|---|
-| `received` | Continua. Reply (se vier) aparecerá em turn futuro |
-| `busy` | Retry 2x com backoff (2s, 5s). Se ainda busy → abandona ou notifica humano |
-| `denied` | Abandona imediatamente. Logar pro humano |
-| `transport_error: offline` (cross-PC) | Peer não está conectado. Não retry imediato — irmão pode voltar; tentar daqui a 1min ou desistir |
-| `transport_error: not_authorized` (cross-PC) | Configuração quebrada. Abandona |
-| Timeout sem ACK | Tratado como transport_error generic. Investigar |
+| `received` | Continue. Reply (if it comes) will appear in a future turn |
+| `busy` | Retry 2x with backoff (2s, 5s). If still busy → abandon or notify human |
+| `denied` | Abandon immediately. Log for the human |
+| `transport_error: offline` (cross-PC) | Peer is not connected. No immediate retry — the sibling may come back; try again in 1min or give up |
+| `transport_error: not_authorized` (cross-PC) | Broken configuration. Abandon |
+| Timeout without ACK | Treated as generic transport_error. Investigate |
 
-Retries são responsabilidade do **LLM via skill**, não do broker. Mantém broker burro e previsível.
+Retries are the responsibility of the **LLM via skill**, not the broker. Keeps the broker dumb and predictable.
 
-### Implicação cross-PC (afeta Wave A)
+### Cross-PC implication (affects Wave A)
 
-`pi_envelope_error` que eu havia desenhado na Wave A vira **subset** do ACK:
+The `pi_envelope_error` I had designed in Wave A becomes a **subset** of the ACK:
 
-- Relay-level (transporte): `transport_error: offline | not_authorized | bad_envelope`
-- Peer-level (wrapper Pi-B): `received | busy | denied`
+- Relay-level (transport): `transport_error: offline | not_authorized | bad_envelope`
+- Peer-level (Pi-B wrapper): `received | busy | denied`
 
-Wrapper de Pi-B gera o ACK envelope (`{body:{type:"ack", status:"received"}}`) que viaja de volta via relay pra Pi-A. Mesma máquina de status, mesma tool.
+Pi-B's wrapper generates the ACK envelope (`{body:{type:"ack", status:"received"}}`) which travels back via relay to Pi-A. Same status machine, same tool.
 
-### Compatibilidade
+### Compatibility
 
-- `agent_request` fica deprecated. Sugarred wrapper sobre `send` durante um ciclo — emite warning no log. Remover em plan futuro
-- Agents que faziam `request` precisam migrar pra padrão event-driven (send + observe inbox). Skill atualizada cobre isso
-- Wire backward-compat: peer antigo sem ACK responder → sender vê timeout de 5s → trata como `transport_error: no_ack`
+- `agent_request` becomes deprecated. Sugared wrapper over `send` for one cycle — emits a warning in the log. Remove in a future plan
+- Agents that used `request` need to migrate to the event-driven pattern (send + observe inbox). The updated skill covers this
+- Wire backward-compat: old peer without ACK responder → sender sees 5s timeout → treats it as `transport_error: no_ack`
 
 ---
 
-## Decisões fixadas neste plano
+## Decisions fixed in this plan
 
-| Decisão | Valor |
+| Decision | Value |
 |---|---|
-| Transporte cross-PC | **Relay forward** (WS já existente). PC-to-PC direto fica pra futuro |
-| Naming global | `<pc_label>:<peer_name>`. `pc_label` vem do nickname do Pi (atribuído pelo Owner no pareamento). Colisão de nicknames já é prevenida no app |
-| Endereço técnico de PC | Pi-pubkey (Ed25519). `pc_label` é UX; relay roteia por pubkey |
-| Autorização do forward | Relay consulta `mesh_versions` do Owner. Pi-A pode enviar pra Pi-B sse ambos estão na mesma lista assinada. 403 se não |
-| Quem inicia o pareamento Pi-A↔Pi-B | **Ninguém explicitamente.** A "conexão" é virtual: relay roteia pacotes baseado em mesh_versions + estado online dos WS. Não há handshake adicional entre Pis |
-| Inventário (sync) | Push via relay quando broker local muda (`peer_joined`/`peer_left`) + pull lazy ao consultar `list_peers` cross-PC. Sem polling fixo |
-| Cache TTL no inventário remoto | **5min** (defensivo). Push proativo elimina staleness na prática |
-| Erro "PC remoto offline" | Envelope com `to` remoto e PC-B offline → broker local devolve **system error** pro sender (envelope com `body.type="route_error"`) |
-| Plaintext cross-PC | Relay vê envelopes em claro (mesmo trade-off social do plan/24). Cifragem opaca fica pra plan futuro |
-| Compatibilidade | Envelopes locais (`to` sem prefixo) continuam funcionando inalterados. Prefixar é opt-in pra cross-PC |
+| Cross-PC transport | **Relay forward** (existing WS). Direct PC-to-PC deferred to the future |
+| Global naming | `<pc_label>:<peer_name>`. `pc_label` comes from the Pi's nickname (assigned by the Owner at pairing). Nickname collision is already prevented in the app |
+| PC technical address | Pi-pubkey (Ed25519). `pc_label` is UX; relay routes by pubkey |
+| Forward authorization | Relay consults the Owner's `mesh_versions`. Pi-A can send to Pi-B if both are in the same signed list. 403 if not |
+| Who initiates Pi-A↔Pi-B pairing | **Nobody explicitly.** The "connection" is virtual: relay routes packets based on mesh_versions + WS online state. No additional handshake between Pis |
+| Inventory (sync) | Push via relay when the local broker changes (`peer_joined`/`peer_left`) + lazy pull when consulting `list_peers` cross-PC. No fixed polling |
+| Cache TTL on remote inventory | **5min** (defensive). Proactive push eliminates staleness in practice |
+| "Remote PC offline" error | Envelope with remote `to` and PC-B offline → local broker returns a **system error** to the sender (envelope with `body.type="route_error"`) |
+| Plaintext cross-PC | Relay sees envelopes in the clear (same social trade-off as plan/24). Opaque encryption deferred to a future plan |
+| Compatibility | Local envelopes (`to` without prefix) keep working unchanged. Prefixing is opt-in for cross-PC |
 
 ---
 
-## Estrutura esperada
+## Expected structure
 
 ```
 remote_pi/
 ├── relay/
 │   ├── src/
 │   │   ├── handlers/
-│   │   │   └── pi_forward.rs                   ← novo: handler de envelope forward Pi↔Pi
-│   │   ├── peers/registry.rs                   ← expor lookup "WS por Pi-pubkey"
-│   │   └── mesh/verify.rs                      ← reusar pra checar same-Owner
+│   │   │   └── pi_forward.rs                   ← new: Pi↔Pi envelope forward handler
+│   │   ├── peers/registry.rs                   ← expose "WS by Pi-pubkey" lookup
+│   │   └── mesh/verify.rs                      ← reuse to check same-Owner
 │   └── tests/pi_forward_test.rs
 │
 ├── pi-extension/
 │   ├── src/
 │   │   ├── session/
-│   │   │   ├── broker.ts                       ← _resolveTargets entende prefixo "<pc>:"
-│   │   │   ├── broker_remote.ts                ← novo: cache remotePeers + push notify
-│   │   │   └── envelope.ts                     ← inalterado
+│   │   │   ├── broker.ts                       ← _resolveTargets understands "<pc>:" prefix
+│   │   │   ├── broker_remote.ts                ← new: remotePeers cache + push notify
+│   │   │   └── envelope.ts                     ← unchanged
 │   │   ├── transport/
-│   │   │   └── pi_forward_client.ts            ← novo: send_envelope_to_pi(pubkey, env)
+│   │   │   └── pi_forward_client.ts            ← new: send_envelope_to_pi(pubkey, env)
 │   │   ├── mesh/
-│   │   │   └── siblings.ts                     ← já planejado; cache de Pis-irmãos
-│   │   └── index.ts                            ← wire broker_remote ao boot
+│   │   │   └── siblings.ts                     ← already planned; sibling Pis cache
+│   │   └── index.ts                            ← wire broker_remote at boot
 │   └── src/extension.test.ts
 │
 ├── app/
 │   ├── lib/
 │   │   ├── data/
-│   │   │   └── mesh/                           ← já tem; sem mudança
+│   │   │   └── mesh/                           ← already has it; no change
 │   │   └── ui/
-│   │       └── chat/                           ← futuro: agregação cross-PC opcional (Wave E)
+│   │       └── chat/                           ← future: optional cross-PC aggregation (Wave E)
 │   └── test/
 │
 └── plan/
-    └── 25-pc-mesh-bootstrap.md                 ← este arquivo
+    └── 25-pc-mesh-bootstrap.md                 ← this file
 ```
 
 ---
 
-## Wave 0 — ACK protocol no broker UDS local
+## Wave 0 — ACK protocol on the local UDS broker
 
-**Escopo**: implementar a máquina ACK no **broker local + wrapper Pi + tools** antes de tocar em cross-PC. Validar o modelo event-driven em ambiente simples. Cross-PC (Waves seguintes) já nasce com ACK funcional.
+**Scope**: implement the ACK machine in the **local broker + Pi wrapper + tools** before touching cross-PC. Validate the event-driven model in a simple environment. Cross-PC (following waves) starts with a working ACK.
 
-### Passos
+### Steps
 
-1. **Wrapper Pi rastreia `turn_in_progress`**:
-   - `pi.on("turn_start")` → marca true (incluindo tools em execução)
-   - `pi.on("turn_end")` → marca false
-   - Investigar se `@mariozechner/pi-coding-agent` expõe esses hooks; se não, instrumentar via SessionManager
-2. **Broker.injectEnvelope** (entrega pro peer UDS) ganha **ACK auto-reply**:
-   - Antes de write no socket do peer destino, dispara síncrono: peer está busy? → responde ACK busy ao sender, drop envelope
-   - Idle → marca peer busy, write no socket (entrega o envelope), responde ACK received ao sender
-   - Atomicidade via lock simples (Node single-thread ajuda, mas se houver async no caminho usar mutex explícito)
-3. **`agent_send` tool**: passa a aguardar ACK (Promise resolvida quando ACK envelope chega via `re:<send-id>`). Timeout 5s. Retorna `{status: "received"|"busy"|"denied"|"timeout"}`
-4. **Deprecation de `agent_request`**: stub que internamente faz `send + observa inbox por re`. Log warning. Documenta migração na skill
-5. **Skill agent-network**: atualizada com:
-   - Padrão event-driven (send retorna status, reply vem assíncrona)
-   - Matriz de retry por status (received/busy/denied)
-   - Como observar inbox por reply (em turn futuro)
+1. **Pi wrapper tracks `turn_in_progress`**:
+   - `pi.on("turn_start")` → mark true (including tools executing)
+   - `pi.on("turn_end")` → mark false
+   - Investigate whether `@mariozechner/pi-coding-agent` exposes these hooks; if not, instrument via SessionManager
+2. **Broker.injectEnvelope** (delivery to the UDS peer) gains **ACK auto-reply**:
+   - Before write on the destination peer's socket, synchronous dispatch: peer is busy? → reply ACK busy to the sender, drop envelope
+   - Idle → mark peer busy, write on the socket (deliver the envelope), reply ACK received to the sender
+   - Atomicity via simple lock (Node single-thread helps, but if there's async on the path use an explicit mutex)
+3. **`agent_send` tool**: starts waiting for the ACK (Promise resolved when the ACK envelope arrives via `re:<send-id>`). Timeout 5s. Returns `{status: "received"|"busy"|"denied"|"timeout"}`
+4. **Deprecation of `agent_request`**: stub that internally does `send + observe inbox by re`. Log warning. Document migration in the skill
+5. **agent-network skill**: updated with:
+   - Event-driven pattern (send returns status, reply comes asynchronously)
+   - Retry matrix per status (received/busy/denied)
+   - How to observe the inbox for a reply (in a future turn)
 
-### Critério de aceite
+### Acceptance criterion
 
-- `agent_send` retorna `received` em <100ms quando peer idle
+- `agent_send` returns `received` in <100ms when the peer is idle
 - 2nd `agent_send` during the peer's turn returns `busy`
-- Reply via outro `send` com `re` chega no sender em turn subsequente
-- `agent_request` continua funcionando mas emite warning
-- `pnpm test` cobre matriz received/busy + reply assíncrona
+- Reply via another `send` with `re` arrives at the sender in a subsequent turn
+- `agent_request` keeps working but emits a warning
+- `pnpm test` covers the received/busy matrix + async reply
 
 ---
 
-## Wave A — Relay: handler de envelope forward Pi↔Pi
+## Wave A — Relay: Pi↔Pi envelope forward handler
 
-**Escopo**: relay aceita um novo tipo de mensagem WS de um Pi pedindo "encaminhe este envelope pro Pi com pubkey X". Verifica via mesh_versions que ambos são do mesmo Owner. Encaminha pro WS do destinatário.
+**Scope**: relay accepts a new WS message type from a Pi asking "forward this envelope to the Pi with pubkey X". Verifies via mesh_versions that both belong to the same Owner. Forwards to the recipient's WS.
 
-### Protocolo (esboço)
+### Protocol (sketch)
 
-Cliente WS (Pi-A) → Relay:
+WS client (Pi-A) → Relay:
 ```json
 {
   "type": "pi_envelope",
@@ -291,225 +291,225 @@ Relay → Pi-B (via WS):
 }
 ```
 
-**ACK do wrapper de Pi-B** (gerado pela máquina da Wave 0, viaja de volta pelo mesmo caminho):
+**ACK from Pi-B's wrapper** (generated by Wave 0's machine, travels back the same way):
 ```json
 // Pi-B → relay → Pi-A
 {
   "type": "pi_envelope",
   "to_pc": "<pi-a-pubkey-base64>",
-  "envelope": { "from": "trab:_wrapper", "to": "casa:sess-3", "id": "<new>", "re": "<id-original>",
+  "envelope": { "from": "trab:_wrapper", "to": "casa:sess-3", "id": "<new>", "re": "<original-id>",
                 "body": { "type": "ack", "status": "received" } }
 }
 ```
 
-**Transport errors** (relay nem chegou no Pi-B) — gerados pelo relay direto:
-- `transport_error: offline` (no WS pro to_pc)
-- `transport_error: not_authorized` (não mesh-irmão)
-- `transport_error: bad_envelope` (envelope inválido)
+**Transport errors** (relay didn't even reach Pi-B) — generated by the relay directly:
+- `transport_error: offline` (no WS for to_pc)
+- `transport_error: not_authorized` (not mesh-siblings)
+- `transport_error: bad_envelope` (invalid envelope)
 
-Formato:
+Format:
 ```json
 // Relay → Pi-A
 {
   "type": "pi_envelope_in",
   "from_pc": "<relay>",
-  "envelope": { "from": "_relay", "to": "casa:sess-3", "id": "<new>", "re": "<id-original>",
+  "envelope": { "from": "_relay", "to": "casa:sess-3", "id": "<new>", "re": "<original-id>",
                 "body": { "type": "transport_error", "reason": "offline" } }
 }
 ```
 
-Vantagem: tudo chega como envelope normal com `re:<send-id>`. O `agent_send` tool no Pi-A já sabe correlacionar (mesma máquina da Wave 0).
+Advantage: everything arrives as a normal envelope with `re:<send-id>`. The `agent_send` tool on Pi-A already knows how to correlate (same machine as Wave 0).
 
-### Decisões
+### Decisions
 
-- **Owner-pubkey implícita**: pode vir tanto de cache local (relay sabe o Owner do Pi via pair flow inicial) quanto via consulta a mesh_versions. Decidir: começa via mesh_versions (mais simples, sem novo estado em memória). Otimização vem depois.
-- **Sem queue offline**: se Pi-B está offline, falha imediatamente (route_error). Pi-A decide se faz retry ou marca como falha pro usuário. Relay não armazena.
-- **Sem broadcast cross-PC nesta rodada**: `to_pc` é unicast por Pi-pubkey. Multicast (envelope pra todos os Pis-irmãos) fica como evolução.
+- **Implicit Owner-pubkey**: can come from local cache (relay knows the Pi's Owner via the initial pair flow) or via a mesh_versions query. Decide: start via mesh_versions (simpler, no new in-memory state). Optimization comes later.
+- **No offline queue**: if Pi-B is offline, fail immediately (route_error). Pi-A decides whether to retry or mark it as a failure for the user. Relay doesn't store.
+- **No cross-PC broadcast in this round**: `to_pc` is unicast by Pi-pubkey. Multicast (envelope to all sibling Pis) stays as an evolution.
 
-### Passos
+### Steps
 
-1. **Adicionar `pi_envelope` ao protocolo WS** existente (Pi↔Relay). Reusar codec atual
-2. **Handler `pi_forward.rs`**: parse + verify mesh membership + lookup WS de Pi-B + forward
-3. **Verify via mesh_versions**: helper que carrega blob mais recente do Owner do Pi-A e checa se to_pc está na lista. Cache em memória (TTL 60s) pra evitar hit em SQLite por mensagem
-4. **Testes integração**:
-   - happy path: Pi-A → Pi-B com ambos online + same-Owner → entrega
+1. **Add `pi_envelope` to the existing WS protocol** (Pi↔Relay). Reuse the current codec
+2. **Handler `pi_forward.rs`**: parse + verify mesh membership + lookup Pi-B's WS + forward
+3. **Verify via mesh_versions**: helper that loads the Owner's most recent blob from Pi-A and checks if to_pc is on the list. In-memory cache (TTL 60s) to avoid a SQLite hit per message
+4. **Integration tests**:
+   - happy path: Pi-A → Pi-B with both online + same-Owner → delivery
    - Pi-B offline → route_error
-   - Pi-A e Pi-B em Owners diferentes → 403
-   - Envelope malformado → 400
+   - Pi-A and Pi-B on different Owners → 403
+   - Malformed envelope → 400
 
-### Critério de aceite
+### Acceptance criterion
 
-- Endpoint funcional via teste de integração em `relay/tests/`
-- `cargo test` passa
-- Latência adicional ≤ 50ms p99 em loopback
+- Endpoint functional via integration test in `relay/tests/`
+- `cargo test` passes
+- Additional latency ≤ 50ms p99 on loopback
 
 ---
 
 ## Wave B — Pi-extension: broker_remote (cache + push)
 
-**Escopo**: novo módulo `broker_remote.ts` que mantém o cache `Map<pc_label, string[]>` de peers conhecidos em outros PCs, alimentado por push proativo via relay e por pull lazy quando alguém pergunta `list_peers`.
+**Scope**: new `broker_remote.ts` module that keeps the `Map<pc_label, string[]>` cache of peers known on other PCs, fed by proactive push via relay and lazy pull when someone asks `list_peers`.
 
-### Sub-componentes
+### Sub-components
 
-1. **Cache**: `RemotePeers` com TTL 5min por entry. Refresh manual ao receber `pi_envelope_in` com `body.type="peers_update"`
+1. **Cache**: `RemotePeers` with 5min TTL per entry. Manual refresh on receiving `pi_envelope_in` with `body.type="peers_update"`
 2. **Local publisher**: when the local broker emits `peer_joined`/`peer_left`, `broker_remote` sends an envelope `{body: {type:"peers_update", peers: [...current]}}` to **all** sibling Pis (via Wave A — one forward per sibling). That envelope does NOT enter the destination's UDS broker — it is intercepted by `broker_remote` there
-3. **Subscriber**: ao receber `peers_update` de um Pi-X, atualiza cache `remotePeers["<pc_label>"]`
-4. **Bootstrap**: no boot, após `siblings.ts` listar Pis-irmãos, envia `{body: {type:"peers_request"}}` pra cada um. Cada um responde com `peers_update`
-5. **PC label**: vem do manifest publicado (plan/24 evolução: ou simplesmente do nickname). Cada Pi precisa saber seu próprio `pc_label`
+3. **Subscriber**: on receiving `peers_update` from a Pi-X, updates the cache `remotePeers["<pc_label>"]`
+4. **Bootstrap**: at boot, after `siblings.ts` lists sibling Pis, sends `{body: {type:"peers_request"}}` to each. Each replies with `peers_update`
+5. **PC label**: comes from the published manifest (plan/24 evolution: or simply from the nickname). Each Pi needs to know its own `pc_label`
 
-### Passos
+### Steps
 
-1. Implementar `broker_remote.ts` com a API:
+1. Implement `broker_remote.ts` with the API:
    - `getRemotePeers(pcLabel): string[]`
    - `getAllRemote(): Record<pcLabel, string[]>`
-   - `onLocalPeersChanged(peers: string[])` — chamado pelo broker
-   - `handleIncomingPiEnvelope(env)` — interceptador de envelopes de controle (`peers_update`, `peers_request`, `route_error`)
-2. Wire no `index.ts`: instanciar após broker local + após siblings carregadas
-3. Hook no broker local: emit changes quando peer entra/sai
-4. Tests com mock de `pi_forward_client`
+   - `onLocalPeersChanged(peers: string[])` — called by the broker
+   - `handleIncomingPiEnvelope(env)` — interceptor for control envelopes (`peers_update`, `peers_request`, `route_error`)
+2. Wire in `index.ts`: instantiate after local broker + after siblings are loaded
+3. Hook on the local broker: emit changes when a peer enters/leaves
+4. Tests with a mock of `pi_forward_client`
 
-### Critério de aceite
+### Acceptance criterion
 
-- Boot do Pi-B com Pi-A online → Pi-B tem `remotePeers[<a>]` populado em ≤500ms
-- `peer_joined` em Pi-A → Pi-B vê atualização em ≤1s sem polling
-- Pi-A vai offline → Pi-B mantém entry no cache (TTL 5min), mas envelope pra ele resultará em `route_error`
-- `pnpm test` cobre cache TTL + push + interceptação de envelopes de controle
-
----
-
-## Wave C — Broker: roteamento por prefixo `<pc>:`
-
-**Escopo**: estender `Broker._resolveTargets` pra entender prefixo. Adicionar caminho de envio cross-PC via `pi_forward_client`.
-
-### Passos
-
-1. **Parser de address**: helper `parseAddress(to: string) → {pcLabel, peerName} | null` (null se sem prefixo = local)
-2. **Em `_route`**:
-   - Sem prefixo OU prefixo == self → caminho atual (UDS)
-   - Prefixo != self → busca em `remotePeers`:
-     - Se peer existe → `pi_forward_client.send(pcPubkey, env)`
-     - Se peer não existe (cache miss) → tentar refresh via `peers_request` síncrono com timeout 2s; falha → `route_error`
-3. **Resposta de erro do relay**: `pi_envelope_error` chega pelo WS → broker_remote injeta `route_error` envelope no broker local (entregue ao `env.from` original)
-4. **list_peers estendido**: quando alguém envia `{to: "broker", body: {type:"list_peers"}}`, broker retorna locais + remotos prefixados (ex.: `["sess-1", "sess-2", "casa:sess-3", "casa:agent-1"]`)
-5. **Backward-compat**: peer local com nome contendo `:` continua funcionando se não houver `pc_label` com esse nome (parser confere antes)
-
-### Critério de aceite
-
-- Envelope local (`to: "agent-1"`) roteado via UDS — sem regressão
-- Envelope cross-PC (`to: "casa:sess-3"`) roteado via relay → broker remoto → UDS final
-- `list_peers` retorna inventário agregado
-- `pnpm test` cobre matriz: local/remote × happy/offline/malformed
+- Boot of Pi-B with Pi-A online → Pi-B has `remotePeers[<a>]` populated in ≤500ms
+- `peer_joined` on Pi-A → Pi-B sees the update in ≤1s without polling
+- Pi-A goes offline → Pi-B keeps the entry in the cache (TTL 5min), but an envelope for it will result in `route_error`
+- `pnpm test` covers cache TTL + push + interception of control envelopes
 
 ---
 
-## Wave D — Naming, lifecycle, observabilidade
+## Wave C — Broker: routing by `<pc>:` prefix
 
-**Escopo**: refinar o que aparece pro usuário e pro dev.
+**Scope**: extend `Broker._resolveTargets` to understand the prefix. Add a cross-PC send path via `pi_forward_client`.
 
-### Passos
+### Steps
+
+1. **Address parser**: helper `parseAddress(to: string) → {pcLabel, peerName} | null` (null if no prefix = local)
+2. **In `_route`**:
+   - No prefix OR prefix == self → current path (UDS)
+   - Prefix != self → look up in `remotePeers`:
+     - If peer exists → `pi_forward_client.send(pcPubkey, env)`
+     - If peer doesn't exist (cache miss) → try refresh via synchronous `peers_request` with 2s timeout; failure → `route_error`
+3. **Relay error reply**: `pi_envelope_error` arrives via WS → broker_remote injects a `route_error` envelope into the local broker (delivered to the original `env.from`)
+4. **Extended list_peers**: when someone sends `{to: "broker", body: {type:"list_peers"}}`, broker returns local + remote prefixed (e.g. `["sess-1", "sess-2", "casa:sess-3", "casa:agent-1"]`)
+5. **Backward-compat**: local peer with a name containing `:` keeps working if there is no `pc_label` with that name (parser checks first)
+
+### Acceptance criterion
+
+- Local envelope (`to: "agent-1"`) routed via UDS — no regression
+- Cross-PC envelope (`to: "casa:sess-3"`) routed via relay → remote broker → final UDS
+- `list_peers` returns aggregated inventory
+- `pnpm test` covers the matrix: local/remote × happy/offline/malformed
+
+---
+
+## Wave D — Naming, lifecycle, observability
+
+**Scope**: refine what appears for the user and for the dev.
+
+### Steps
 
 1. **PC label resolution**:
-   - Pi conhece seu nickname (vem do pareamento, persistido em `~/.pi/remote/identity.json`)
-   - Slash command `/remote-pi config` mostra `pc_label` em uso
-   - Conflito (mesmo nickname em 2 Pis) já bloqueado no app no pareamento; defensivo aqui também (warning no boot)
-2. **CLI**: `pi remote peers` (ou estendido `pi remote status`) lista locais + remotos com agrupamento
-3. **audit.jsonl estendido**: envelopes cross-PC recebem campo extra `via: "relay"` no log; UDS continua sem essa marca
-4. **Métricas (opcional MVP)**: contadores de forward enviados/recebidos/erro
+   - Pi knows its nickname (comes from pairing, persisted in `~/.pi/remote/identity.json`)
+   - Slash command `/remote-pi config` shows the `pc_label` in use
+   - Conflict (same nickname on 2 Pis) is already blocked in the app at pairing; defensive here too (warning at boot)
+2. **CLI**: `pi remote peers` (or extended `pi remote status`) lists local + remote with grouping
+3. **Extended audit.jsonl**: cross-PC envelopes get an extra field `via: "relay"` in the log; UDS stays without that mark
+4. **Metrics (optional MVP)**: counters of forwards sent/received/errored
 
-### Critério de aceite
+### Acceptance criterion
 
-- `pi remote peers` mostra grupos `local:` e `remote:<pc_label>:` claros
-- Audit log distingue UDS vs relay
-- Tests cobrem parser de address + collision defense
+- `pi remote peers` shows clear `local:` and `remote:<pc_label>:` groups
+- Audit log distinguishes UDS vs relay
+- Tests cover the address parser + collision defense
 
 ---
 
-## Wave E — App (mínimas mudanças)
+## Wave E — App (minimal changes)
 
-**Escopo**: o app continua falando com cada Pi pareado individualmente como hoje. Esta wave **não exige nada** do app pra que cross-PC routing funcione entre Pis (uso típico: agentes em PCs diferentes colaborando).
+**Scope**: the app keeps talking to each paired Pi individually as today. This wave **requires nothing** from the app for cross-PC routing to work between Pis (typical use: agents on different PCs collaborating).
 
-**Opcional**: se o app quiser agregar sessões cross-PC numa única view, pode emitir `list_peers` cross-PC via qualquer Pi conectado. Mas isso fica pra plan/26 (sessões como entidades visíveis no app).
+**Optional**: if the app wants to aggregate cross-PC sessions in a single view, it can issue `list_peers` cross-PC via any connected Pi. But that stays for plan/26 (sessions as visible entities in the app).
 
-### Passos
+### Steps
 
-- Nenhum mandatório nesta rodada
-- (Opcional) Logar: cliente da extensão pode opcionalmente exibir badge "sessão remota em PC-X" se quiser; não é UX core ainda
+- None mandatory in this round
+- (Optional) Log: the extension's client could optionally display a "remote session on PC-X" badge if it wants; not core UX yet
 
-### Critério de aceite
+### Acceptance criterion
 
-- App continua funcionando inalterado (nenhuma regressão)
+- App keeps working unchanged (no regression)
 
 ---
 
 ## Definition of Done
 
 ### Wave 0 — ACK protocol (local)
-- [ ] Wrapper Pi rastreia `turn_in_progress` via hooks do SDK
-- [ ] Broker entrega com ACK auto-reply (received/busy)
-- [ ] `agent_send` aguarda ACK com timeout 5s
-- [ ] `agent_request` deprecated com warning
-- [ ] Skill agent-network atualizada (matriz de retry + padrão event-driven)
-- [ ] `pnpm test` cobre received/busy/timeout + reply assíncrona
+- [ ] Pi wrapper tracks `turn_in_progress` via SDK hooks
+- [ ] Broker delivers with ACK auto-reply (received/busy)
+- [ ] `agent_send` waits for ACK with 5s timeout
+- [ ] `agent_request` deprecated with warning
+- [ ] agent-network skill updated (retry matrix + event-driven pattern)
+- [ ] `pnpm test` covers received/busy/timeout + async reply
 
 ### Wave A — Relay forward
-- [ ] `pi_envelope` adicionado ao protocolo WS
-- [ ] Handler com verify via mesh_versions
-- [ ] 4 testes de integração (happy/offline/cross-Owner/malformed)
-- [ ] `cargo test` passa
+- [ ] `pi_envelope` added to the WS protocol
+- [ ] Handler with verify via mesh_versions
+- [ ] 4 integration tests (happy/offline/cross-Owner/malformed)
+- [ ] `cargo test` passes
 
 ### Wave B — broker_remote
-- [ ] Cache + TTL implementados
-- [ ] Push proativo em `peer_joined`/`peer_left` local
-- [ ] Interceptação de envelopes de controle
-- [ ] `pnpm test` cobre cenários
+- [ ] Cache + TTL implemented
+- [ ] Proactive push on local `peer_joined`/`peer_left`
+- [ ] Interception of control envelopes
+- [ ] `pnpm test` covers scenarios
 
 ### Wave C — Broker prefix routing
-- [ ] `_route` entende `<pc>:` prefix
-- [ ] Caminhos local/remoto convivem
-- [ ] `list_peers` agregado
-- [ ] Backward-compat verificada
+- [ ] `_route` understands `<pc>:` prefix
+- [ ] Local/remote paths coexist
+- [ ] Aggregated `list_peers`
+- [ ] Backward-compat verified
 
-### Wave D — Naming + observabilidade
-- [ ] `pc_label` derivado de nickname e exposto
-- [ ] `pi remote peers` lista cross-PC
-- [ ] audit.jsonl marca via
+### Wave D — Naming + observability
+- [ ] `pc_label` derived from nickname and exposed
+- [ ] `pi remote peers` lists cross-PC
+- [ ] audit.jsonl marks via
 
 ### Wave E — App
-- [ ] Nenhuma regressão (smoke test)
+- [ ] No regression (smoke test)
 
-### Roundtrip end-to-end
-- [ ] PC-A e PC-B do mesmo Owner, ambos online
-- [ ] Sessão `agent-1` em PC-A; sessão `agent-1` em PC-B (mesmo nome local, OK pois prefixos diferem)
-- [ ] Agente em PC-A envia `{to: "<pc-b-label>:agent-1", body: {...}}` → agente em PC-B recebe e responde
-- [ ] Pi-B desliga → PC-A recebe `route_error` no próximo envio
-- [ ] Pi-B volta → cache atualiza via push em ≤1s
-
----
-
-## Trade-offs explícitos
-
-- **Sem PC-to-PC direto.** Relay continua sendo o broker físico. Latência cross-PC ≈ 2× RTT até relay. Aceitável até a demanda exigir P2P real
-- **Sem queue offline.** Pi-A envelope pra Pi-B offline → falha imediata. Owner-app tem que tratar UX de "PC indisponível"
-- **Plaintext no relay.** Mesmo trade-off social do plan/24. Cifragem cross-PC fica pra plan futuro
-- **Naming via nickname.** Se Owner renomear PC, addresses ficam stale temporariamente. LWW do plan/24 + push proativo mitigam, mas race teórica existe
-- **Mesh autorização via mesh_versions.** Relay precisa consultar pra cada forward (com cache 60s). Custo aceitável pra escala de uso individual; revisitar se virar serviço público em escala
-- **5 waves, escopo médio.** Wave A + B + C são o coração (~80% do trabalho). D e E são polimento
+### End-to-end roundtrip
+- [ ] PC-A and PC-B of the same Owner, both online
+- [ ] Session `agent-1` on PC-A; session `agent-1` on PC-B (same local name, OK since prefixes differ)
+- [ ] Agent on PC-A sends `{to: "<pc-b-label>:agent-1", body: {...}}` → agent on PC-B receives and replies
+- [ ] Pi-B shuts down → PC-A receives `route_error` on the next send
+- [ ] Pi-B comes back → cache updates via push in ≤1s
 
 ---
 
-## Não-objetivos
+## Explicit trade-offs
 
-- **App agregando sessões cross-PC.** Fica pra plan/26
-- **PC-to-PC direto.** Fica pra plan/27
-- **Multicast cross-PC.** Broadcast cross-PC seria útil mas não bloqueia. Plan futuro
-- **Queue de mensagens offline.** Relay não vira mail server. Aceito
-- **Roteamento por capability/role.** Apenas roteamento por nome (com prefixo). Mais sofisticado fica fora
-- **Cifragem opaca cross-PC.** Plan futuro
+- **No direct PC-to-PC.** Relay remains the physical broker. Cross-PC latency ≈ 2× RTT to relay. Acceptable until demand requires real P2P
+- **No offline queue.** Pi-A envelopes to offline Pi-B → immediate failure. Owner-app has to handle the "PC unavailable" UX
+- **Plaintext on the relay.** Same social trade-off as plan/24. Cross-PC encryption deferred to a future plan
+- **Naming via nickname.** If the Owner renames a PC, addresses go stale temporarily. plan/24's LWW + proactive push mitigate, but a theoretical race exists
+- **Mesh authorization via mesh_versions.** Relay must consult for every forward (with 60s cache). Acceptable cost for individual-use scale; revisit if it becomes a public service at scale
+- **5 waves, medium scope.** Waves A + B + C are the core (~80% of the work). D and E are polish
 
 ---
 
-## Próximos planos
+## Non-goals
 
-- **`plan/26-sessions-cross-pc-app.md`** — app agrega sessões cross-PC numa única view. Reusa `list_peers` cross-PC + manifest pra UX "todas as suas sessões em todos os seus PCs"
-- **`plan/27-pc-to-pc-transport.md`** — substituir relay por WebRTC/QUIC quando NAT permite. Relay vira fallback. broker_remote ganha "transport plugin"
-- **`plan/28-pc-mesh-encryption.md`** — cifrar envelopes cross-PC com chave derivada da Owner-sk. Relay para de ver conteúdo (continua roteando por to_pc)
+- **App aggregating cross-PC sessions.** Deferred to plan/26
+- **Direct PC-to-PC.** Deferred to plan/27
+- **Cross-PC multicast.** Cross-PC broadcast would be useful but isn't blocking. Future plan
+- **Offline message queue.** Relay doesn't become a mail server. Accepted
+- **Capability/role routing.** Only name routing (with prefix). More sophisticated stays out
+- **Opaque cross-PC encryption.** Future plan
+
+---
+
+## Next plans
+
+- **`plan/26-sessions-cross-pc-app.md`** — app aggregates cross-PC sessions in a single view. Reuses cross-PC `list_peers` + manifest for the "all your sessions on all your PCs" UX
+- **`plan/27-pc-to-pc-transport.md`** — replace relay with WebRTC/QUIC when NAT allows. Relay becomes fallback. broker_remote gains a "transport plugin"
+- **`plan/28-pc-mesh-encryption.md`** — encrypt cross-PC envelopes with a key derived from the Owner-sk. Relay stops seeing content (still routes by to_pc)
