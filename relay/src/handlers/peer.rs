@@ -11,7 +11,7 @@ use tracing::{info, warn};
 
 use crate::AppState;
 use crate::auth::challenge::{
-    HELLO_TIMEOUT_MS, challenge_line, gen_nonce, parse_hello, verify_auth,
+    AUTH_TIMEOUT_MS, HELLO_TIMEOUT_MS, challenge_line, gen_nonce, parse_hello, verify_auth,
 };
 use crate::protocol::outer::{OuterEnvelope, parse_line};
 use crate::rooms::{RoomMeta, RoomMetaPatch};
@@ -54,10 +54,21 @@ pub async fn handle_peer(socket: WebSocket, peer_addr: SocketAddr, state: AppSta
         return;
     }
 
-    // ── 3. Receive and verify auth ────────────────────────────────────────
-    let auth_text = match stream.next().await {
-        Some(Ok(Message::Text(t))) => t,
-        _ => return,
+    // ── 3. Receive and verify auth (with timeout — a silent client must
+    // not hold the connection open past the hello window) ──────────────────
+    let auth_text = match tokio::time::timeout(
+        Duration::from_millis(AUTH_TIMEOUT_MS),
+        stream.next(),
+    )
+    .await
+    {
+        Ok(Some(Ok(Message::Text(t)))) => t,
+        Ok(_) => return,
+        Err(_) => {
+            warn!(addr = %peer_addr, "auth timeout, closing");
+            let _ = sink.send(Message::Close(None)).await;
+            return;
+        }
     };
 
     if let Err(e) = verify_auth(&nonce, &vk, &auth_text) {

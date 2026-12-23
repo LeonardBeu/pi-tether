@@ -55,6 +55,44 @@ async fn dest_offline_drops_silently() {
     );
 }
 
+/// A client that receives the challenge and then goes silent must be closed
+/// after AUTH_TIMEOUT_MS (5 s) — an unauthenticated peer must not hold the
+/// connection open indefinitely.
+#[tokio::test]
+async fn silent_after_challenge_is_closed() {
+    let port = start_relay().await;
+    let url = format!("ws://127.0.0.1:{port}");
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+
+    use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+    use ed25519_dalek::SigningKey;
+    let sk = SigningKey::generate(&mut rand::thread_rng());
+    let vk = sk.verifying_key();
+
+    ws.send(Message::text(
+        json!({"type": "hello", "pubkey": B64.encode(vk.to_bytes())}).to_string(),
+    ))
+    .await
+    .unwrap();
+
+    let challenge_msg = ws.next().await.unwrap().unwrap();
+    let v: serde_json::Value = serde_json::from_str(challenge_msg.to_text().unwrap()).unwrap();
+    assert_eq!(v["type"], "challenge");
+
+    // Go silent: never send auth. Server must close within 5 s + slack.
+    let close_result =
+        tokio::time::timeout(tokio::time::Duration::from_millis(6_000), ws.next()).await;
+
+    assert!(
+        close_result.is_ok(),
+        "relay did not close the silent connection within AUTH_TIMEOUT_MS"
+    );
+    match close_result.unwrap() {
+        None | Some(Ok(Message::Close(_))) | Some(Err(_)) => {}
+        Some(Ok(other)) => panic!("unexpected message after silent auth: {other:?}"),
+    }
+}
+
 /// A client that sends an invalid signature must have its WS closed within 100 ms.
 #[tokio::test]
 async fn invalid_sig_closes_ws() {
