@@ -1,4 +1,4 @@
-// Tipos ainda não usados no handler — serão conectados no próximo passo
+// Types not yet used by the handler — will be wired up in a next step
 #![allow(dead_code)]
 
 use std::sync::OnceLock;
@@ -12,27 +12,26 @@ fn default_room() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OuterEnvelope {
     pub peer: String,
-    /// Optional sub-channel (plano 17). Absent in legacy frames → "main".
+    /// Optional sub-channel (plan 17). Absent in legacy frames → "main".
     #[serde(default = "default_room")]
     pub room: String,
-    pub ct: String, // base64 — nunca decodificado aqui
+    pub ct: String, // base64 — never decoded here
 }
 
-/// Nome da env var que sobrescreve o teto do outer envelope (inteiro em MiB).
+/// Name of the env var that overrides the outer envelope cap (integer in MiB).
 pub const MAX_CT_ENV: &str = "RELAY_MAX_CT_MIB";
 
-/// Default do teto: 4 MiB de payload base64-decoded. Históricamente era 1 MiB
-/// fixo, mas imagens passam por base64 duplo (inner `data` + outer `ct` ≈
-/// 1,333× o JPEG bruto), então 1 MiB dropava em silêncio qualquer imagem
-/// acima de ~768 KB e travava o app em "sending…". 4 MiB cobre o teto de
-/// compressão do app (~1,5 MB, ~2 MB estimado) com folga.
+/// Default cap: 4 MiB of base64-decoded payload. Historically it was a fixed
+/// 1 MiB, but images go through double base64 (inner `data` + outer `ct` ≈
+/// 1.333× the raw JPEG), so 1 MiB silently dropped any image above ~768 KB
+/// and left the app stuck on "sending…". 4 MiB covers the app's compression
+/// ceiling (~1.5 MB, ~2 MB estimated) with room to spare.
 pub const DEFAULT_MAX_CT_MIB: usize = 4;
 
-/// Teto efetivo do outer envelope, em bytes. Lido **uma vez** de
-/// [`MAX_CT_ENV`] (valor em MiB) na primeira chamada e memoizado. Ausência ou
-/// valor inválido (não-inteiro, zero, vazio) cai no default de 4 MiB —
-/// **nunca** entra em panic (convenção do relay: zero `unwrap`/`expect` em
-/// prod).
+/// Effective outer envelope cap, in bytes. Read **once** from
+/// [`MAX_CT_ENV`] (value in MiB) on first call and memoized. Missing or
+/// invalid value (non-integer, zero, empty) falls back to the 4 MiB default —
+/// **never** panics (relay convention: zero `unwrap`/`expect` in prod).
 pub fn max_ct_bytes() -> usize {
     static MAX_CT_BYTES: OnceLock<usize> = OnceLock::new();
     *MAX_CT_BYTES.get_or_init(|| {
@@ -104,9 +103,9 @@ mod tests {
 
     #[test]
     fn accepts_two_mb_payload_under_default() {
-        // Regressão do bug da imagem: 3 MiB de base64 → ~2,25 MiB estimado.
-        // Sob o antigo teto de 1 MiB isto era dropado em silêncio (app travava
-        // em "sending…"); sob o default atual de 4 MiB deve passar.
+        // Regression for the image bug: 3 MiB of base64 → ~2.25 MiB estimated.
+        // Under the old 1 MiB cap this was silently dropped (app stuck on
+        // "sending…"); under the current 4 MiB default it must pass.
         let img = "A".repeat(3 * 1024 * 1024);
         let line = format!(r#"{{"peer":"abc","ct":"{}"}}"#, img);
         let env = parse_line(&line).expect("≈2 MB payload must pass under 4 MiB default");
@@ -115,16 +114,16 @@ mod tests {
 
     #[test]
     fn default_max_ct_bytes_is_four_mib() {
-        // Sem RELAY_MAX_CT_MIB no ambiente de teste, o teto efetivo é 4 MiB.
+        // Without RELAY_MAX_CT_MIB in the test environment, the effective cap is 4 MiB.
         assert_eq!(max_ct_bytes(), DEFAULT_MAX_CT_MIB * 1024 * 1024);
         assert_eq!(max_ct_bytes(), 4 * 1024 * 1024);
     }
 
     #[test]
     fn injected_max_overrides_limit() {
-        // Override testável via núcleo com teto injetado — sem mexer na env
-        // global (evita corrida com o OnceLock memoizado / testes paralelos).
-        // ~2,25 MiB estimado: rejeitado por um teto de 1 MiB, aceito por 4 MiB.
+        // Override testable via core with an injected cap — without touching
+        // the global env (avoids racing the memoized OnceLock / parallel tests).
+        // ~2.25 MiB estimated: rejected by a 1 MiB cap, accepted by 4 MiB.
         let payload = "A".repeat(3 * 1024 * 1024);
         let line = format!(r#"{{"peer":"abc","ct":"{}"}}"#, payload);
 

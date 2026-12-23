@@ -1,25 +1,25 @@
 import 'package:app/domain/entities/update_info.dart';
 
-/// Estado do aviso de atualização in-app (plano 44). Só dois casos: escondido
-/// (nada a mostrar — iOS, sem update, dispensado, manifest indisponível) ou
-/// visível com o [UpdateInfo] a anunciar.
+/// State of the in-app update notice (plan 44). Only two cases: hidden
+/// (nothing to show — iOS, no update, dismissed, manifest unavailable) or
+/// visible with the [UpdateInfo] to announce.
 sealed class UpdateBannerState {
   const UpdateBannerState();
 }
 
-/// Nada a mostrar. `const` → canonicalizado, então `emit` dedupe por
-/// identidade sem precisar de `==` manual.
+/// Nothing to show. `const` → canonicalized, so `emit` dedupes by
+/// identity without needing manual `==`.
 final class UpdateBannerHidden extends UpdateBannerState {
   const UpdateBannerHidden();
 }
 
-/// Há uma versão maior, não dispensada, pra anunciar.
+/// There is a greater, non-dismissed version to announce.
 final class UpdateBannerVisible extends UpdateBannerState {
   const UpdateBannerVisible(this.info);
 
   final UpdateInfo info;
 
-  // Igualdade por versão — re-emitir o mesmo manifest não dispara rebuild.
+  // Equality by version — re-emitting the same manifest does not trigger a rebuild.
   @override
   bool operator ==(Object other) =>
       other is UpdateBannerVisible && other.info.version == info.version;

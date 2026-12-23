@@ -27,7 +27,7 @@ porque (a) MVP é beta fechado, (b) usuário sério hospeda o próprio relay,
 
 ## Princípio
 
-> O shape do outer envelope NÃO muda. Só o conteúdo de `ct` deixa de ser
+> The outer envelope shape does NOT change. Only the content of `ct` stops being
 > ciphertext e passa a ser **base64 do JSON do inner envelope em claro**.
 
 Isso preserva:
@@ -217,7 +217,7 @@ Cada agente recebe o link pros contratos atualizados como única fonte de verdad
 
 ---
 
-## Por que este plano NÃO é redundante com o 04
+## Why this plan is NOT redundant with 04
 
 O plano 04 *implementou* o E2E e parou no Wave 2 (roundtrip integrado).
 O plano 06 *reverte* aquele Wave 2 + Wave 1 do 04, redesenhando o

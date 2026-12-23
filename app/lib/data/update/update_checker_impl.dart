@@ -4,12 +4,12 @@ import 'package:app/domain/contracts/update_checker.dart';
 import 'package:app/domain/entities/update_info.dart';
 import 'package:dio/dio.dart';
 
-/// Busca o `latest.json` do app via HTTP (Dio — mesmo client já usado pelo
-/// mesh, plano 24). Timeout curto; qualquer falha → `null` (nunca lança), pra
-/// que o aviso seja totalmente silencioso quando offline/indisponível.
+/// Fetches the app's `latest.json` over HTTP (Dio — the same client the
+/// mesh already uses, plan 24). Short timeout; any failure → `null` (never
+/// throws), so the notice stays completely silent when offline/unavailable.
 ///
-/// Espelha o schema do manifest do Cockpit (plano 43/44), com 1 artefato
-/// `android`/`apk`. O parsing/validação fica em [UpdateInfo.fromJson].
+/// Mirrors the Cockpit manifest schema (plan 43/44), with 1 `android`/`apk`
+/// artifact. Parsing/validation lives in [UpdateInfo.fromJson].
 class UpdateCheckerImpl implements UpdateChecker {
   UpdateCheckerImpl({
     String? manifestUrl,
@@ -30,10 +30,10 @@ class UpdateCheckerImpl implements UpdateChecker {
         connectTimeout: timeout,
         sendTimeout: timeout,
         receiveTimeout: timeout,
-        // Tratamos status não-2xx manualmente — não deixa o Dio lançar.
+        // We handle non-2xx statuses manually — don't let Dio throw.
         validateStatus: (_) => true,
-        // Plain: jsonDecode manual, não deixa o parser do Dio tropeçar num
-        // corpo vazio/não-JSON num 4xx/5xx.
+        // Plain: manual jsonDecode, don't let Dio's parser trip over an
+        // empty/non-JSON body on a 4xx/5xx.
         responseType: ResponseType.plain,
       ),
     );

@@ -1,12 +1,12 @@
-# Release Android do app Pi Tether (app/).
+# Android release of the Pi Tether app (app/).
 #
-# Trigger: tag `app-v<versão>` (a versão DEVE bater com app/pubspec.yaml).
-# Produz: GitHub Release com `PiTether.apk` assinado (keystore release), o zip
-# PWA web, SHA256SUMS e latest.json. Sem lojas — distribuição direta.
+# Trigger: tag `app-v<version>` (the version MUST match app/pubspec.yaml).
+# Produces: GitHub Release with the signed `PiTether.apk` (release keystore),
+# the web PWA zip, SHA256SUMS and latest.json. No stores — direct distribution.
 #
-# Guarda anti-debug: o Gradle do app cai silenciosamente pras debug keys se o
-# key.properties faltar, então o job compara o fingerprint do certificado do
-# APK com o do keystore e FALHA se divergirem.
+# Anti-debug guard: the app's Gradle silently falls back to debug keys if
+# key.properties is missing, so the job compares the APK certificate
+# fingerprint against the keystore's and FAILS if they differ.
 
 name: app-release
 
@@ -99,11 +99,11 @@ jobs:
           echo "apk:      $APK_CERT"
           echo "keystore: $KS_CERT"
           if [ -z "$APK_CERT" ] || [ "$APK_CERT" != "$KS_CERT" ]; then
-            echo "::error::APK não está assinado com o keystore release (fallback de debug?)"
+            echo "::error::APK is not signed with the release keystore (debug fallback?)"
             exit 1
           fi
 
-      - name: Gera latest.json (manifest do app)
+      - name: Generate latest.json (app manifest)
         run: |
           VERSION="${{ steps.v.outputs.version }}"
           mkdir -p out
@@ -149,9 +149,9 @@ jobs:
           cache: true
 
       - name: Build web (PWA)
-        # O VAPID public key é buscado em runtime pelo relay (GET /push/vapid,
-        # app/lib/data/push/push_notifications_web.dart) — não há dart-define.
-        # Chaves reais (VAPID private keys) vivem na config de deploy do relay.
+        # The VAPID public key is fetched at runtime by the relay (GET /push/vapid,
+        # app/lib/data/push/push_notifications_web.dart) — no dart-define.
+        # Real keys (VAPID private keys) live in the relay's deploy config.
         run: |
           flutter pub get
           flutter build web --release
@@ -161,7 +161,7 @@ jobs:
           VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
           mkdir -p out
           (cd build/web && zip -qr "$GITHUB_WORKSPACE/app/out/pitether-web-${VERSION}.zip" .)
-          # APK pode não existir se o job android falhou (keystore/secret).
+          # The APK may not exist if the android job failed (keystore/secret).
           if gh release download "$RELEASE_TAG" --pattern 'PiTether.apk' --dir out --clobber 2>/dev/null && [ -f out/PiTether.apk ]; then
             HAVE_APK=1
           fi
@@ -184,7 +184,7 @@ jobs:
                   url:$web_url, sha256:$web_sha, size:$web_size}]}' \
               > latest.json
           else
-            # android falhou (sem APK) — manifest só com o artefato web.
+            # android failed (no APK) — manifest with the web artifact only.
             sha256sum pitether-web-${VERSION}.zip > SHA256SUMS
             BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
             jq -n --arg version "$VERSION" --arg date "$(date -u +%F)" \
@@ -199,15 +199,15 @@ jobs:
           fi
           cat latest.json
 
-      - name: Publica na GitHub Release (clobber)
+      - name: Publish to GitHub Release (clobber)
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" \
               out/pitether-web-*.zip out/SHA256SUMS out/latest.json --clobber
           else
-            # android falhou antes de criar a release — cria só com o zip web.
+            # android failed before creating the release — create with the web zip only.
             NOTES_FILE=$(mktemp)
-            echo "PWA (web) — artefato web da release ${RELEASE_TAG}. APK indisponível (job android falhou)." > "$NOTES_FILE"
+            echo "PWA (web) — web artifact of release ${RELEASE_TAG}. APK unavailable (android job failed)." > "$NOTES_FILE"
             gh release create "$RELEASE_TAG" \
               out/pitether-web-*.zip out/SHA256SUMS out/latest.json \
               --title "Pi Tether (app) $(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)" \

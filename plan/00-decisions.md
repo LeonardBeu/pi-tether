@@ -131,7 +131,7 @@ Estas decisões foram **propositalmente adiadas**. Quando alguém quiser fechar,
 
 | Item | Quando decidir |
 |---|---|
-| ~~State management Flutter (Riverpod / bloc / signals_flutter)~~ | ~~Quando 1ª feature do app exigir state compartilhado~~ — fechado 2026-05-18: `ViewModel<T>` custom (single-field emit) + `provider` + `auto_injector`. Infra já existe em `app/lib/ui/core/viewmodel/viewmodel.dart` e `app/lib/config/dependencies.dart`. Convenção: sealed states em `ui/<feature>/states/`, `_injector.addViewModel<T>(T.new)` no setup, `ViewmodelProvider<T>()` no router. |
+| ~~State management Flutter (Riverpod / bloc / signals_flutter)~~ | ~~Quando 1ª feature do app exigir state compartilhado~~ — fechado 2026-05-18: `ViewModel<T>` custom (single-field emit) + `provider` + `auto_injector`. Infra já existe em `app/lib/ui/core/viewmodel/viewmodel.dart` e `app/lib/config/dependencies.dart`. Convenção: sealed states em `ui/<feature>/states/`, `_injector.addViewModel<T>(T.new)` in setup, `ViewmodelProvider<T>()` in the router. |
 | ~~Pacote libsodium pra Dart (`sodium_libs`, `cryptography`, outro)~~ | ~~Plano 04 (pareamento)~~ — fechado 2026-05-18: `cryptography` (dint.dev) |
 | Onde hospedar o relay | Plano 06 |
 | Versionamento de protocolo (`v` field) | Quando v2 do protocolo surgir e exigir migração |

@@ -62,7 +62,7 @@ export class RoomAlreadyOpenError extends Error {
  *   relay.send(jsonLine)           // write to relay
  *   relay.close()
  *
- * Auth sequence (pairing.md §Challenge-response):
+ * Auth sequence (challenge-response):
  *   → { type:"hello",     pubkey: "<Ed25519 pubkey base64>" }
  *   ← { type:"challenge", nonce:  "<32 bytes base64>" }
  *   → { type:"auth",      sig:    "<Ed25519 sig base64>" }

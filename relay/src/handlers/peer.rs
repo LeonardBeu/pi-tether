@@ -191,7 +191,7 @@ pub async fn handle_peer(socket: WebSocket, peer_addr: SocketAddr, state: AppSta
                                 .unwrap_or_default();
 
                             match t {
-                                // ── presence control frames (plano 12) ──
+                                // ── presence control frames (plan 12) ──
                                 "subscribe_presence" => {
                                     presence.subscribe(peer_id.clone(), peers.clone()).await;
                                     // Backfill: push peer_online for any already-online
@@ -226,7 +226,7 @@ pub async fn handle_peer(socket: WebSocket, peer_addr: SocketAddr, state: AppSta
                                     }
                                 }
 
-                                // ── rooms control frames (plano 17) ──
+                                // ── rooms control frames (plan 17) ──
                                 "subscribe_rooms" => {
                                     rooms.subscribe(peer_id.clone(), peers).await;
                                 }
@@ -257,7 +257,7 @@ pub async fn handle_peer(socket: WebSocket, peer_addr: SocketAddr, state: AppSta
                                     }
                                 }
 
-                                // ── room meta update (plano 18 + 28 + 32) ──
+                                // ── room meta update (plan 18 + 28 + 32) ──
                                 // `meta.model`, `meta.thinking` and
                                 // `meta.working` are patched independently: a
                                 // field absent from `meta` is *left alone* on
@@ -302,7 +302,7 @@ pub async fn handle_peer(socket: WebSocket, peer_addr: SocketAddr, state: AppSta
                                     }
                                 }
 
-                                // ── Pi-to-Pi envelope forward (plano 25 W-A) ──
+                                // ── Pi-to-Pi envelope forward (plan 25 W-A) ──
                                 "pi_envelope" => {
                                     use crate::handlers::pi_forward::{
                                         PiForwardResult, handle_pi_envelope,

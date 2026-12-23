@@ -76,7 +76,7 @@ Future<PairingResult> performPairing({
   // pair on the WRONG relay (or, after we centralised the connect
   // factory on resolveRelayUrl, would silently pair against the
   // user's relay while the Pi is waiting on another). Detect and
-  // surface — UI (PairingViewModel) can show "trocar relay?" modal.
+  // surface — UI (PairingViewModel) can show "Switch relay?" modal.
   if (qr.relayUrl != null &&
       toWsRelayUrl(qr.relayUrl!) != toWsRelayUrl(currentRelayUrl)) {
     throw PairingError(

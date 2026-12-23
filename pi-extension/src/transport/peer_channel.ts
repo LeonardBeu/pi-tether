@@ -10,10 +10,10 @@ export interface PeerChannel {
  * Outer envelope shape forwarded by the relay.
  * { "peer": "<sender_peer_id>", "room"?: "<room_id>", "ct": "<base64 JSON inner>" }
  *
- * Post rollback (plano 06): `ct` is base64(JSON.stringify(inner)) — no cipher,
+ * Post rollback (plan 06): `ct` is base64(JSON.stringify(inner)) — no cipher,
  * no MAC. Relay continues opaque (never JSON.parses ct).
  *
- * `room` (plano 17): identifies which Pi room sent the envelope. Lets the
+ * `room` (plan 17): identifies which Pi room sent the envelope. Lets the
  * relay multiplex N peers with the same Ed25519 pubkey but distinct cwds.
  * Optional for backward-compat with single-room relays.
  */
@@ -33,7 +33,7 @@ interface OuterEnvelope {
  *   // and delivered via onMessage callback
  *
  * `myRoomId` is the *local* Pi's room id — sent on every outbound envelope
- * so the app can correlate which Pi sent it (multi-pi support, plano 17).
+ * so the app can correlate which Pi sent it (multi-pi support, plan 17).
  */
 export class PlainPeerChannel implements PeerChannel {
   private readonly _unsubscribe: () => void;

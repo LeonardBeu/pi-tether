@@ -230,7 +230,7 @@ Future<IChannel> _productionConnectionFactory(
   final ownerKey = await bridge.requireKeyPair();
   if (cancel.isCancelled) throw _CancelledError();
 
-  // Defensive timeout (plano app-state-normalization): without this the
+  // Defensive timeout (plan app-state-normalization): without this the
   // WebSocket connect + Ed25519 challenge round-trip can hang
   // indefinitely if the relay is unreachable — ChatViewModel would sit
   // in `ChatConnecting` forever. Throwing here pushes the manager into
@@ -274,7 +274,7 @@ Future<PeerTransport> _productionPairingTransportFactory(
   // not whatever was embedded in the QR. Mismatch between qr.relayUrl
   // and the user's configured relay is handled upstream by
   // `pair_request_flow.dart` (raises a `relay_mismatch` error that
-  // PairingViewModel surfaces as a "trocar relay?" modal).
+  // PairingViewModel surfaces as a "Switch relay?" modal).
   final relayUrl = resolveRelayUrl(_injector.get<Preferences>());
   return WsTransport.connect(
     relayUrl: relayUrl,

@@ -5,15 +5,15 @@ import 'package:app/domain/value_objects/semver.dart';
 import 'package:app/ui/core/viewmodel/viewmodel.dart';
 import 'package:app/ui/update/states/update_banner_state.dart';
 
-/// Aviso de atualização in-app, **Android-only** (plano 44, passo 3 — espelho
-/// do passo 7 do plano 43 do Cockpit). No [check] (disparado no mount da Home,
-/// = startup) consulta o manifest; se houver versão **maior** que a atual e que
-/// **não foi dispensada**, emite [UpdateBannerVisible]. Tudo best-effort:
-/// falhas são silenciosas.
+/// In-app update notice, **Android-only** (plan 44, step 3 — mirror of
+/// step 7 of Cockpit plan 43). [check] (fired on Home mount,
+/// = startup) queries the manifest; if there is a version **greater** than the current one and
+/// **not dismissed**, it emits [UpdateBannerVisible]. Everything is best-effort:
+/// failures are silent.
 ///
-/// O gate de plataforma vive aqui via [enabled] (injetado como
-/// `Platform.isAndroid` no boot) — isso mantém a regra "nada no iOS"
-/// testável sem depender do host onde o `flutter test` roda.
+/// The platform gate lives here via [enabled] (injected as
+/// `Platform.isAndroid` at boot) — this keeps the "nothing on iOS" rule
+/// testable without depending on the host where `flutter test` runs.
 class UpdateBannerViewModel extends ViewModel<UpdateBannerState> {
   UpdateBannerViewModel(
     this._checker,
@@ -31,11 +31,11 @@ class UpdateBannerViewModel extends ViewModel<UpdateBannerState> {
   final DismissedUpdateStore _dismissed;
   final UrlOpener _opener;
 
-  /// Versão do app rodando (de `package_info`, injetada no boot).
+  /// Version of the running app (from `package_info`, injected at boot).
   final String currentVersion;
 
-  /// `true` só no Android — em iOS o app atualiza pela App Store, então o
-  /// aviso nunca aparece.
+  /// `true` only on Android — on iOS the app updates through the App Store, so the
+  /// notice never appears.
   final bool enabled;
 
   /// Coordenadas do artefato a baixar (Android = apk universal).
@@ -43,7 +43,7 @@ class UpdateBannerViewModel extends ViewModel<UpdateBannerState> {
   final String format;
   final String arch;
 
-  /// Página de download do site — fallback quando não há artefato compatível.
+  /// Site download page — fallback when there is no compatible artifact.
   final String fallbackUrl;
 
   static const String _kFallbackUrl =
@@ -52,30 +52,30 @@ class UpdateBannerViewModel extends ViewModel<UpdateBannerState> {
   bool _checked = false;
   bool _disposed = false;
 
-  /// Consulta o manifest e decide se o card deve aparecer. Silencioso em
-  /// falha. Idempotente por instância (re-mount cria nova instância e
-  /// re-consulta; uma mesma instância só consulta uma vez).
+  /// Queries the manifest and decides whether the card should appear. Silent on
+  /// failure. Idempotent per instance (re-mount creates a new instance and
+  /// re-queries; the same instance queries only once).
   Future<void> check() async {
-    if (!enabled) return; // iOS / não-Android → nunca mostra.
+    if (!enabled) return; // iOS / non-Android → never shows.
     if (_checked) return;
     _checked = true;
 
     final latest = await _checker.fetchLatest();
     if (_disposed) return;
-    if (latest == null) return; // sem rede/manifest/inválido → nada.
+    if (latest == null) return; // no network/manifest/invalid → nothing.
     if (!isNewerVersion(latest.version, currentVersion)) {
-      return; // igual/menor → nada.
+      return; // equal/lower → nothing.
     }
 
     final dismissed = await _dismissed.dismissedVersion();
     if (_disposed) return;
-    if (dismissed == latest.version) return; // dispensada → nada.
+    if (dismissed == latest.version) return; // dismissed → nothing.
 
     emit(UpdateBannerVisible(latest));
   }
 
-  /// Fecha o card e persiste a versão como dispensada — não reaparece pra ela
-  /// (volta numa versão maior).
+  /// Closes the card and persists the version as dismissed — it does not reappear for that
+  /// version (comes back on a greater one).
   Future<void> dismiss() async {
     final current = state;
     if (current is! UpdateBannerVisible) return;
@@ -84,8 +84,8 @@ class UpdateBannerViewModel extends ViewModel<UpdateBannerState> {
     await _dismissed.dismiss(version);
   }
 
-  /// Baixa o APK do Android (abre a URL no navegador → download direto). Sem
-  /// artefato compatível no manifest → abre a página de download do site.
+  /// Downloads the Android APK (opens the URL in the browser → direct download). No
+  /// compatible artifact in the manifest → opens the site download page.
   Future<void> download() async {
     final current = state;
     if (current is! UpdateBannerVisible) return;

@@ -260,7 +260,7 @@ remote_pi/
 ### Critério de aceite
 
 - `agent_send` retorna `received` em <100ms quando peer idle
-- 2º `agent_send` durante turn do peer retorna `busy`
+- 2nd `agent_send` during the peer's turn returns `busy`
 - Reply via outro `send` com `re` chega no sender em turn subsequente
 - `agent_request` continua funcionando mas emite warning
 - `pnpm test` cobre matriz received/busy + reply assíncrona
@@ -352,7 +352,7 @@ Vantagem: tudo chega como envelope normal com `re:<send-id>`. O `agent_send` too
 ### Sub-componentes
 
 1. **Cache**: `RemotePeers` com TTL 5min por entry. Refresh manual ao receber `pi_envelope_in` com `body.type="peers_update"`
-2. **Publisher local**: quando o broker local emite `peer_joined`/`peer_left`, `broker_remote` envia um envelope `{body: {type:"peers_update", peers: [...current]}}` pra **todos** os Pis-irmãos (via Wave A — um forward por irmão). Esse envelope NÃO entra no broker UDS do destino — é interceptado pelo `broker_remote` lá
+2. **Local publisher**: when the local broker emits `peer_joined`/`peer_left`, `broker_remote` sends an envelope `{body: {type:"peers_update", peers: [...current]}}` to **all** sibling Pis (via Wave A — one forward per sibling). That envelope does NOT enter the destination's UDS broker — it is intercepted by `broker_remote` there
 3. **Subscriber**: ao receber `peers_update` de um Pi-X, atualiza cache `remotePeers["<pc_label>"]`
 4. **Bootstrap**: no boot, após `siblings.ts` listar Pis-irmãos, envia `{body: {type:"peers_request"}}` pra cada um. Cada um responde com `peers_update`
 5. **PC label**: vem do manifest publicado (plan/24 evolução: ou simplesmente do nickname). Cada Pi precisa saber seu próprio `pc_label`
