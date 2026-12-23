@@ -99,6 +99,7 @@ import {
   _activePeers,
   _anyPeerActive,
   _broadcastToActive,
+  _sendNotifyToOfflineOwners,
   _detachPeerChannel,
   _inspectPeerRecord,
   _installAutoListener,
@@ -1049,10 +1050,17 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
   // events bus. ask_user without pi-ask doesn't exist, so this never breaks a
   // Pi that doesn't use the extension. Dispose any prior bridge first so a
   // factory re-run (new pi session) can't leak subscriptions or double-send.
+  // Broadcast to attached owners; notification-worthy frames (questions) also
+  // go to offline owners via the relay's drop→push path — an ask must not be
+  // stranded just because the app is closed.
+  const broadcastWithOfflineFallback = (msg: ServerMessage): void => {
+    _broadcastToActive(msg);
+    _sendNotifyToOfflineOwners(msg);
+  };
   _extensionUiBridge?.dispose();
-  _extensionUiBridge = createExtensionUiBridge(pi, _broadcastToActive);
+  _extensionUiBridge = createExtensionUiBridge(pi, broadcastWithOfflineFallback);
   _headlessAskBridge?.dispose();
-  _headlessAskBridge = createHeadlessAskBridge(pi, _broadcastToActive);
+  _headlessAskBridge = createHeadlessAskBridge(pi, broadcastWithOfflineFallback);
 
   // Plano 19: ensure ~/.pi/remote/{sessions,skills}/ exist and deploy the
   // agent-network skill on first load. resources_discover lets Pi find it.
@@ -1228,9 +1236,14 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
 
   pi.on("agent_end", () => {
     // Buffer is fed by `message_end`; here we only finalize the outbound
-    // turn signal to every connected owner. No buffer mutation.
-    if (_anyPeerActive() && _currentTurnId) {
-      _broadcastToActive({ type: "agent_done", in_reply_to: _currentTurnId });
+    // turn signal. No buffer mutation. Owners without a live channel (the
+    // app offline — e.g. after a relay restart cleared `_activePeers`) never
+    // see the broadcast, so the same frame also goes through the offline
+    // fallback: the relay drops it and its push path notifies their browser.
+    if (_currentTurnId) {
+      const done: ServerMessage = { type: "agent_done", in_reply_to: _currentTurnId };
+      _broadcastToActive(done);
+      _sendNotifyToOfflineOwners(done);
       _currentTurnId = null;
     }
     _flushPendingReceivedImagePreviews();
