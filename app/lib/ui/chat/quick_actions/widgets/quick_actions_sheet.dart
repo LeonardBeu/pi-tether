@@ -5,6 +5,7 @@ import 'package:app/data/actions/actions_repository.dart' show ActionFailure;
 import 'package:app/protocol/protocol.dart';
 import 'package:app/routing/adaptive.dart';
 import 'package:app/ui/core/themes/themes.dart';
+import 'package:app/ui/core/widgets/sheet_scaffold.dart';
 import 'package:app/ui/chat/quick_actions/states/quick_actions_state.dart';
 import 'package:app/ui/chat/quick_actions/viewmodels/quick_actions_viewmodel.dart';
 import 'package:app/ui/chat/quick_actions/widgets/dismiss_on_session_change.dart';
@@ -122,52 +123,45 @@ class _QuickActionsSheetBodyState extends State<QuickActionsSheetBody> {
     final state = vm.state;
     final busyAction = state is QuickActionsBusy ? state.action : null;
 
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.of(context).viewInsets.bottom,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 10),
-            _DragHandle(),
-            const SizedBox(height: 6),
-            const _SheetTitle(text: 'Quick actions'),
-            const _Divider(),
-            _ActionTile(
-              key: const Key('qa-compact'),
-              icon: LucideIcons.shrink,
-              label: 'Compact context',
-              subtitle: 'Summarize old turns to free room.',
-              busy: busyAction == ActionName.sessionCompact,
-              onTap: () => _onCompact(vm),
-            ),
-            const _Divider(),
-            _ActionTile(
-              key: const Key('qa-new-session'),
-              icon: LucideIcons.sparkles,
-              label: 'New session',
-              subtitle: 'Clears the conversation on the Pi.',
-              busy: busyAction == ActionName.sessionNew,
-              onTap: () => _onNewSession(vm),
-            ),
-            const _Divider(),
-            _ModelRow(
-              currentLabel: vm.currentModel?.name ?? vm.currentModelName,
-              busy: busyAction == ActionName.modelSet,
-              onTap: () => _openModelPicker(vm),
-            ),
-            const _Divider(),
-            _ThinkingRow(
-              current: vm.currentThinking,
-              busy: busyAction == ActionName.thinkingSet,
-              onPick: (level) => _onThinking(vm, level),
-            ),
-            const SizedBox(height: 18),
-          ],
-        ),
+    return SheetScaffold(
+      title: 'Quick actions',
+      topGap: 10,
+      handleGap: 6,
+      divider: true,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _ActionTile(
+            key: const Key('qa-compact'),
+            icon: LucideIcons.shrink,
+            label: 'Compact context',
+            subtitle: 'Summarize old turns to free room.',
+            busy: busyAction == ActionName.sessionCompact,
+            onTap: () => _onCompact(vm),
+          ),
+          const _Divider(),
+          _ActionTile(
+            key: const Key('qa-new-session'),
+            icon: LucideIcons.sparkles,
+            label: 'New session',
+            subtitle: 'Clears the conversation on the Pi.',
+            busy: busyAction == ActionName.sessionNew,
+            onTap: () => _onNewSession(vm),
+          ),
+          const _Divider(),
+          _ModelRow(
+            currentLabel: vm.currentModel?.name ?? vm.currentModelName,
+            busy: busyAction == ActionName.modelSet,
+            onTap: () => _openModelPicker(vm),
+          ),
+          const _Divider(),
+          _ThinkingRow(
+            current: vm.currentThinking,
+            busy: busyAction == ActionName.thinkingSet,
+            onPick: (level) => _onThinking(vm, level),
+          ),
+          const SizedBox(height: 18),
+        ],
       ),
     );
   }
@@ -281,44 +275,6 @@ class _QuickActionsSheetBodyState extends State<QuickActionsSheetBody> {
 // ---------------------------------------------------------------------------
 // UI pieces
 // ---------------------------------------------------------------------------
-
-class _DragHandle extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 36,
-      height: 4,
-      decoration: BoxDecoration(
-        color: context.colors.border,
-        borderRadius: BorderRadius.circular(2),
-      ),
-    );
-  }
-}
-
-class _SheetTitle extends StatelessWidget {
-  final String text;
-  const _SheetTitle({required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: Text(
-          text,
-          style: TextStyle(
-            fontFamily: kMonoFamily,
-            fontSize: 12,
-            color: context.colors.muted,
-            letterSpacing: 0.4,
-          ),
-        ),
-      ),
-    );
-  }
-}
 
 class _Divider extends StatelessWidget {
   const _Divider();

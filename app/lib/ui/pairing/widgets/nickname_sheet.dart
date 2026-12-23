@@ -1,4 +1,5 @@
 import 'package:app/ui/core/themes/themes.dart';
+import 'package:app/ui/core/widgets/sheet_scaffold.dart';
 import 'package:flutter/material.dart';
 
 /// Post-pair nickname modal (plan/27 Wave A).
@@ -75,93 +76,78 @@ class _NicknameSheetState extends State<_NicknameSheet> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final viewInsets = MediaQuery.of(context).viewInsets;
-    return Padding(
-      padding: EdgeInsets.only(bottom: viewInsets.bottom),
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 18),
-                  decoration: BoxDecoration(
-                    color: colors.border,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
+    return SheetScaffold(
+      title: 'Name this PC',
+      titleStyle: TextStyle(
+        color: colors.text,
+        fontSize: 17,
+        fontWeight: FontWeight.w600,
+      ),
+      titlePadding: const EdgeInsets.symmetric(horizontal: 24),
+      topGap: 12,
+      handleGap: 18,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SizedBox(height: 6),
+            Text(
+              'Pick a label so this Mac is easy to spot in your list. You can change it later from the home screen.',
+              style: TextStyle(color: colors.muted2, fontSize: 13),
+            ),
+            const SizedBox(height: 20),
+            TextField(
+              key: const Key('nickname-sheet-field'),
+              controller: _controller,
+              autofocus: true,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _save(),
+              style: TextStyle(color: colors.text, fontFamily: kMonoFamily),
+              decoration: InputDecoration(
+                hintText: _placeholder,
+                hintStyle: TextStyle(color: colors.muted),
+                enabledBorder: OutlineInputBorder(
+                  borderSide: BorderSide(color: colors.border),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderSide: BorderSide(color: colors.accent),
                 ),
               ),
-              Text(
-                'Name this PC',
-                style: TextStyle(
-                  color: colors.text,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Pick a label so this Mac is easy to spot in your list. You can change it later from the home screen.',
-                style: TextStyle(color: colors.muted2, fontSize: 13),
-              ),
-              const SizedBox(height: 20),
-              TextField(
-                key: const Key('nickname-sheet-field'),
-                controller: _controller,
-                autofocus: true,
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) => _save(),
-                style: TextStyle(color: colors.text, fontFamily: kMonoFamily),
-                decoration: InputDecoration(
-                  hintText: _placeholder,
-                  hintStyle: TextStyle(color: colors.muted),
-                  enabledBorder: OutlineInputBorder(
-                    borderSide: BorderSide(color: colors.border),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderSide: BorderSide(color: colors.accent),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextButton(
-                      key: const Key('nickname-sheet-skip'),
-                      onPressed: _skip,
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                      ),
-                      child: Text(
-                        'Skip',
-                        style: TextStyle(color: colors.muted),
-                      ),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton(
+                    key: const Key('nickname-sheet-skip'),
+                    onPressed: _skip,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                    ),
+                    child: Text(
+                      'Skip',
+                      style: TextStyle(color: colors.muted),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: FilledButton(
-                      key: const Key('nickname-sheet-save'),
-                      onPressed: _save,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: colors.accent,
-                        foregroundColor: colors.onAccent,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                      ),
-                      child: const Text('Save'),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    key: const Key('nickname-sheet-save'),
+                    onPressed: _save,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: colors.accent,
+                      foregroundColor: colors.onAccent,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
                     ),
+                    child: const Text('Save'),
                   ),
-                ],
-              ),
-            ],
-          ),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );

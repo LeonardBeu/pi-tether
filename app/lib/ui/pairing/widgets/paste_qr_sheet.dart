@@ -1,4 +1,5 @@
 import 'package:app/ui/core/themes/themes.dart';
+import 'package:app/ui/core/widgets/sheet_scaffold.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -21,12 +22,8 @@ Future<void> showPasteQrSheet(
     backgroundColor: context.colors.bg,
     isScrollControlled: true,
     builder: (sheetCtx) {
-      return Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.of(sheetCtx).viewInsets.bottom,
-        ),
-        child: const _PasteQrSheetBody(),
-      ).withOnSubmit(onSubmit);
+      // Keyboard insets are handled by the sheet's SheetScaffold.
+      return _PasteQrSheetBody().withOnSubmit(onSubmit);
     },
   );
 }
@@ -109,35 +106,25 @@ class _PasteQrSheetBodyState extends State<_PasteQrSheetBody> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    return SafeArea(
-      top: false,
+    return SheetScaffold(
+      title: 'Paste pairing code',
+      titleStyle: TextStyle(
+        fontFamily: kMonoFamily,
+        fontSize: 15,
+        fontWeight: FontWeight.w600,
+        color: colors.text,
+      ),
+      titlePadding: const EdgeInsets.symmetric(horizontal: 20),
+      // This sheet's handle measures 40 wide (the only one in the app).
+      handleWidth: 40,
+      topGap: 16,
+      handleGap: 12,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Container(
-              alignment: Alignment.center,
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: colors.border,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            Text(
-              'Paste pairing code',
-              style: TextStyle(
-                fontFamily: kMonoFamily,
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: colors.text,
-              ),
-            ),
             const SizedBox(height: 6),
             Text(
               "Can't scan the QR? Paste the text from your Mac terminal "
