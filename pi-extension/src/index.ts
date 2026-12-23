@@ -105,6 +105,7 @@ import {
   resetSteerState,
   type BufferMsg,
 } from "./queue_state.js";
+import { _getSyncLimit, _persistModelDefault } from "./session_settings.js";
 
 // Test hooks live in the extracted modules but must stay importable here.
 export {
@@ -555,35 +556,6 @@ export function _setPiForTest(pi: unknown): void {
   _pi = pi as typeof _pi;
 }
 
-/**
- * Persist a model change to the PROJECT settings (`<cwd>/.pi/settings.json`) so
- * a model picked from the app survives a Pi/daemon restart. `pi.setModel` only
- * sets the LIVE model — on the next restart a fresh session reads the saved
- * default and reverts (the reported bug). We write the PROJECT scope, NOT
- * global, deliberately: the SDK merges global←project with PROJECT winning
- * (`SettingsManager`), so a folder that already has a project default (every
- * created daemon does) would shadow a global write like the TUI's. Project
- * scope is also correct for a fleet — each daemon keeps its own model rather
- * than leaking one default globally.
- *
- * Read-merge-write + best-effort: preserves other keys and never throws (a
- * settings write must not fail the live model change, which already applied).
- */
-function _persistModelDefault(provider: string, modelId: string): void {
-  try {
-    const path = join(process.cwd(), ".pi", "settings.json");
-    let obj: Record<string, unknown> = {};
-    try {
-      const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
-      if (parsed && typeof parsed === "object") obj = parsed as Record<string, unknown>;
-    } catch { /* no existing/parseable file → start fresh */ }
-    obj["defaultProvider"] = provider;
-    obj["defaultModel"] = modelId;
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify(obj, null, 2));
-  } catch { /* best-effort — model change already applied live */ }
-}
-
 type ClientUserMessage = Extract<ClientMessage, { type: "user_message" }>;
 
 // Per-turn messaging state
@@ -624,19 +596,6 @@ let _cwdLock: AcquiredLock | null = null;
 // registers under this name; the broker confirms it (and may bump it again under
 // a live race). Null until the lock is acquired.
 let _lockedName: string | null = null;
-
-// ── Session sync limit (mirror cache cap) ─────────────────────────────────────
-//
-// Configurable via PI_TETHER_SYNC_LIMIT env var (positive int, default 30).
-// Read on every session_sync so QA can `export PI_TETHER_SYNC_LIMIT=N` between
-// runs without restarting the extension. The value is also clamped against
-// the client-provided `limit` (server is authoritative).
-const SYNC_LIMIT_DEFAULT = 30;
-function _getSyncLimit(): number {
-  const raw = process.env["PI_TETHER_SYNC_LIMIT"];
-  const parsed = raw ? parseInt(raw, 10) : NaN;
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : SYNC_LIMIT_DEFAULT;
-}
 
 // ── Relay reconnect state ─────────────────────────────────────────────────────
 // Backoffs in ms: 1s, 2s, 5s, 10s, 30s, then stays at 30s.
