@@ -1108,11 +1108,16 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
       void _handleControl(event.text.slice(CTRL_PREFIX.length).trim());
       return { action: "handled" } as const;
     }
-    if (!_anyPeerActive()) return;
     if (event.source === "extension") return;
+    // Seed the turn id even when no owner channel is attached: agent_end
+    // needs it to fire the offline-owner fallback (relay drop→push). When
+    // the app is closed this is exactly the case the fallback exists for,
+    // so gating the seed on _anyPeerActive() stranded every local turn.
     const turnId = `local_${randomUUID()}`;
     _currentTurnId = turnId;
-    _broadcastToActive({ type: "user_input", id: turnId, text: event.text });
+    if (_anyPeerActive()) {
+      _broadcastToActive({ type: "user_input", id: turnId, text: event.text });
+    }
     return undefined;
   });
 

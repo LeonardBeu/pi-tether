@@ -2350,6 +2350,53 @@ describe("multi-channel broadcast (W2D)", () => {
     expect(_getCurrentTurnIdForTest()).toBe(priorTurn);
   });
 
+  test("input seeds the turn id even with no owner attached (offline push needs it)", async () => {
+    // No pairing, no attached channel — the exact offline scenario the
+    // relay drop→push fallback exists for. The turn id must still be
+    // seeded, or agent_end's gate strands the frame and no push fires.
+    const onInput = captureEventHandler("input");
+    onInput({ type: "input", text: "solo turn", source: "interactive" });
+    await new Promise<void>((r) => setImmediate(r));
+    expect(_getCurrentTurnIdForTest()).toMatch(/^local_/);
+  });
+
+  test("agent_done goes to a known owner with no attached channel (relay drop→push)", async () => {
+    captureHandler("pi-tether");
+    await _connectForTest(makeMockCtx());
+    // A paired owner (peers.json) that never attached — the app is closed.
+    // Any 32-byte base64 key passes canonicalization in tests.
+    const epk = Buffer.alloc(32, 7).toString("base64");
+    _knownPeers.push({ name: "Phone", remote_epk: epk, paired_at: "2026-12-23T00:00:00.000Z" });
+
+    const onInput = captureEventHandler("input");
+    onInput({ type: "input", text: "hello", source: "interactive" });
+    await new Promise<void>((r) => setImmediate(r));
+    const turnId = _getCurrentTurnIdForTest();
+    expect(turnId).toMatch(/^local_/);
+
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    const onAgentEnd = captureEventHandler("agent_end");
+    onAgentEnd({ type: "agent_end" });
+    await new Promise<void>((r) => setImmediate(r));
+
+    const sent = relayRef.current!.send.mock.calls
+      .slice(sendsBefore)
+      .map((c) => c[0] as string)
+      .map((s) => JSON.parse(s) as { peer: string; ct: string });
+    const done = sent.find((d) => {
+      try {
+        return JSON.parse(Buffer.from(d.ct, "base64").toString("utf8")).type === "agent_done";
+      } catch {
+        return false;
+      }
+    });
+    expect(done, "agent_done must be sent to the offline owner").toBeTruthy();
+    const inner = JSON.parse(Buffer.from(done!.ct, "base64").toString("utf8"));
+    expect(inner).toMatchObject({ type: "agent_done", in_reply_to: turnId });
+    expect(done!.peer).toBe(epk);
+    expect(_getCurrentTurnIdForTest()).toBeNull();
+  });
+
   test("plan/32: session_compact → broadcasts compaction, working=false, buffers a marker", async () => {
     await _pairForTest("ownerA__1234567890");
     _setMessageBufferForTest([]);
