@@ -11,7 +11,7 @@ For the canonical protocol specification, see [PROTOCOL.md](PROTOCOL.md).
 
 ## [0.1.0] - 2026-12-18
 
-First versioned release of the Pi Tether fork. Versioning restarts here; all
+First versioned release of Pi Tether. Versioning restarts here; all
 legacy tags were wiped.
 
 ### Added
@@ -24,13 +24,11 @@ legacy tags were wiped.
 - Project renamed Remote Pi → **Pi Tether** (`pi-tether`): npm package name,
   Flutter plugin `remote_pi_identity` → `pi_tether_identity` (Kotlin package
   `dev.pitether`, classes `PiTetherIdentityPlugin`), display names, docs, workflows
-- Forked from [jacobaraujo7/remote_pi](https://github.com/jacobaraujo7/remote_pi)
-  (upstream credited via the GitHub fork relationship)
 
 ### Removed
 
-- From the forked history (git filter-repo): `cockpit/`, `site/`, rp-s3 hosting,
-  branding, and every legacy tag — the fork keeps app + pi-extension + relay only
+- `cockpit/`, `site/`, rp-s3 hosting, branding, and every legacy tag —
+  the repo keeps app + pi-extension + relay only
 
 ---
 
@@ -127,15 +125,15 @@ legacy tags were wiped.
 
 ## [Unreleased] — PC mesh foundation
 
-This release consolidates the work that turned Remote Pi from "phone controls
+This release consolidates the work that turned Pi Tether from "phone controls
 one Pi" into a **mesh of coding agents** running on multiple machines, with
 the phone acting purely as the initial authenticator. Covers plans 23, 24, 25,
 and 27 (see [`plan/`](plan/) directory for design history).
 
-> **Audit note (release 2026-12-23):** this section describes upstream work
-> inherited by the fork before versioned tags were wiped — it is accurate but
-> was never shipped under a fork tag. Retained as historical record; the
-> per-tag entries below (0.1.0+) are the fork's own releases.
+> **Audit note (release 2026-12-23):** this section describes work
+> inherited before versioned tags were wiped — it is accurate but
+> was never shipped under a tag. Retained as historical record; the
+> per-tag entries below (0.1.0+) are this repo's own releases.
 
 ### Added
 
@@ -328,9 +326,9 @@ and 27 (see [`plan/`](plan/) directory for design history).
   string-only.
 
 #### Plan/03-protocol historical update
-- `plan/03-protocol.md` (MVP-era spec) now opens with an alert pointing to
-  `PROTOCOL.md` as the current canonical document, plus a "Post-MVP changes"
-  section summarizing the evolution. The rest of the file is preserved as
+- The MVP-era protocol spec (now removed from `plan/`) opened with an alert
+  pointing to `PROTOCOL.md` as the current canonical document, plus a
+  "Post-MVP changes" section summarizing the evolution. Retained here as
   historical reference.
 
 ### Fixed
@@ -448,8 +446,4 @@ Documented for context:
 Plans 01–22 covered bootstrap, AI orchestration, protocol MVP, pairing,
 rollback E2E (later reverted), revoke + multi-pairing, presence,
 chat-state recovery, onboarding, mirror cache, rooms, agent network, agent
-tools, setup wizard, and the site MVP. See [`plan/`](plan/) for the design
-history of each.
-
-[Unreleased]: https://github.com/jacobaraujo7/remote_pi/compare/v0.1.3...HEAD
-[0.1.3]: https://github.com/jacobaraujo7/remote_pi/releases/tag/v0.1.3
+tools, setup wizard, and the site MVP.

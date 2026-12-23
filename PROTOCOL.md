@@ -270,11 +270,9 @@ The replies (`action_ok` / `models_list`) only confirm dispatch. Visible effects
 
 The `@mariozechner/pi-coding-agent` SDK exposes no generic invocation API for the builtin slash commands (`/compact`, `/model`, `/fork`, `/copy`, etc.) — only some have an `ExtensionContextActions` equivalent. Mirroring the TUI picker would require a manual mirror of the builtin list + invocability matrix + canonicalized chip UX, with several commands being purely informative hints. A typed vocabulary is simpler, more honest, and covers 100% of the actions that make sense on mobile. Pattern validated by the `pi-telegram` adapter (same approach: curated vocabulary, no generic picker).
 
-Details in `plan/28-pi-commands.md`.
-
 ---
 
-## Images (plan/30)
+## Images
 
 `user_message` accepts one inline image attachment (one per message today), optional and backward-compatible — a text-only message is unchanged on the wire.
 
@@ -465,7 +463,7 @@ Long term:
 - **Relay** (Rust, axum): [`relay/src/`](relay/src/)
 - **Pi-extension** (Node/TS): [`pi-extension/src/`](pi-extension/src/)
 - **Mobile app** (Flutter): [`app/lib/`](app/lib/)
-- **Architecture plans**: [`plan/`](plan/) (especially `plan/03-protocol.md`, `plan/23-owner-key-sync.md`, `plan/24-mesh-membership.md`, `plan/25-pc-mesh-bootstrap.md`)
+- **Architecture plans**: [`plan/`](plan/) (especially `plan/23-owner-key-sync.md`, `plan/24-mesh-membership.md`, `plan/25-pc-mesh-bootstrap.md`)
 
 ---
 

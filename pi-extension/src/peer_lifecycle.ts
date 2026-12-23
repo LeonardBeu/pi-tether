@@ -470,7 +470,7 @@ export function _installAutoListener(relay: RelayClient): () => void {
 
     // Reconnect path: known peer (peers.json) without an active channel
     // sends a non-pair message → attach + route through the new channel.
-    // See pairing.md §Reconexão.
+    // See the pairing flow in `pair_request_flow.dart`.
     const known = await _findKnownPeer(appPeerId);
     if (!hasListenerAuthority()) return;
     if (known) {

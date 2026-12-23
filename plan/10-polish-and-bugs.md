@@ -62,7 +62,7 @@ em plano futuro (`plan/11-permissions.md` ou similar).
   - Remove case `approve_tool` em `routeClientMessage`
   - Mantém envio de `tool_result` pra transparência (app vê o que rodou)
   - Não envia mais `tool_request` (sem approval pra pedir)
-- **App**: **NÃO mexer.** Tipos `ToolRequest`/`ApproveTool` permanecem em `protocol.dart` + approval card permanece em `chat_page.dart` — infra pronta pra quando voltarmos a ativar permissions. Como pi-ext não envia mais `tool_request`, esses códigos ficam dormentes (sem warning).
+- **App**: **do NOT touch.** Types `ToolRequest`/`ApproveTool` stay in `protocol.dart` + the approval card stays in `chat_page.dart` — infra ready for when we re-enable permissions. Since pi-ext no longer sends `tool_request`, this code stays dormant (no warning).
 - **Relay**: zero mudança.
 - **Contracts**: `protocol.md` mantém os tipos (forward-compat); adicionar nota explicando que pi-ext atualmente não usa.
 

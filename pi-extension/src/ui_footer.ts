@@ -42,7 +42,7 @@ function deps(): UiFooterDeps {
  * Prefer an explicit ctx, then the always-fresh session_start ctx, then the
  * last command ctx. Relay/async paths must not rely on `_lastCtx` alone —
  * the SDK marks captured command ctxs stale after session replacement.
- * @see https://github.com/jacobaraujo7/pi_tether/issues/55
+ * @see https://github.com/iCooKie123/pi-tether/issues/55
  */
 export function _liveCtx(
   preferred?: { ui?: unknown } | null,

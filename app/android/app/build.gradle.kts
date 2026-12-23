@@ -37,7 +37,7 @@ android {
 
     defaultConfig {
         applicationId = "work.jacobmoura.pitether"
-        // plan/23 § "Versão mínima Android" — the pi_tether_identity
+        // plan/23 § "Minimum Android version" — the pi_tether_identity
         // plugin requires API 34 (Block Store + modern biometry), so
         // the app inherits the same floor. Bump intentional, recorded
         // in the plano.

@@ -1,7 +1,7 @@
 /**
  * Integration tests: extension default export + pair_request flow + reconnect.
  *
- * Post plano 06: no Noise XX. Pairing is `pair_request → pair_ok|pair_error`
+ * Post plan 06: no Noise XX. Pairing is `pair_request → pair_ok|pair_error`
  * over an opaque outer envelope whose `ct` is base64(JSON.stringify(inner)).
  */
 import { describe, expect, test, vi, beforeEach, afterEach } from "vitest";

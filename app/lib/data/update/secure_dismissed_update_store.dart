@@ -2,9 +2,9 @@ import 'package:app/domain/contracts/dismissed_update_store.dart';
 import 'package:app/data/storage/secure_storage_factory.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-/// Persiste a versão de atualização dispensada numa chave própria do
-/// [FlutterSecureStorage] — o mesmo store que o app já usa pra
-/// pairing/preferences. Só uma String, sem serialização.
+/// Persists the dismissed update version in a dedicated [FlutterSecureStorage]
+/// key — the same store the app already uses for pairing/preferences.
+/// Just a String, no serialization.
 class SecureDismissedUpdateStore implements DismissedUpdateStore {
   SecureDismissedUpdateStore([FlutterSecureStorage? store])
       : _store = store ?? createSecureStorage();

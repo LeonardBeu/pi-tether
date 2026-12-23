@@ -76,16 +76,16 @@ pi-extension/test/.pi/
 # any `.pi/` dir at any depth (root, pi-extension/, subprojects).
 .pi/
 
-# Cockpit: tasks.json é versionado (config do Task Run); resto do .cockpit/ não
+# Cockpit: tasks.json is versioned (Task Run config); the rest of .cockpit/ is not
 !.cockpit/
 .cockpit/*
 !.cockpit/tasks.json
 graphify-out
 .cockpit/worktrees/
 
-# Material de divulgação (slides, PNGs exportados, copy de post). É conteúdo de
-# campanha, não do produto: muda por rede social e por publicação, e os PNGs
-# exportados são derivados dos .html. Fica local.
+# Promotional material (slides, exported PNGs, post copy). Campaign content,
+# not product: it changes per social network and per post, and the exported
+# PNGs are derived from the .html files. Stays local.
 marketing/
 
 openspec

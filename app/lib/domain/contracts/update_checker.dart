@@ -1,8 +1,8 @@
 import 'package:app/domain/entities/update_info.dart';
 
-/// Busca o manifest de release (`latest.json`). Contrato no domínio; impl
-/// (HTTP) em `data/update/`. **Best-effort**: qualquer falha (sem rede, 404,
-/// JSON inválido, schema errado) devolve `null` — nunca lança.
+/// Fetches the release manifest (`latest.json`). Contract in the domain; impl
+/// (HTTP) in `data/update/`. **Best-effort**: any failure (no network, 404,
+/// invalid JSON, wrong schema) returns `null` — never throws.
 abstract class UpdateChecker {
   Future<UpdateInfo?> fetchLatest();
 }

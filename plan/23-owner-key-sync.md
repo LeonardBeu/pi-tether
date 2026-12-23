@@ -224,7 +224,7 @@ App Flutter mínimo demonstrando:
 platform :ios, '26.0'
 ```
 - `Info.plist`: nenhuma permissão nova exigida (Keychain sync é silencioso)
-- Capability **Keychain Sharing** NÃO é necessária (não compartilhamos com outros apps)
+- The **Keychain Sharing** capability is NOT needed (we do not share with other apps)
 - Entitlement `keychain-access-groups` opcional, default já basta
 
 **Android** (`example/android/app/build.gradle`):

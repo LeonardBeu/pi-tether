@@ -6,12 +6,12 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
-/// Aviso de atualização in-app (plano 44, passo 3). Renderiza nada quando não
-/// há versão nova a anunciar (iOS, sem update, dispensada, manifest
-/// indisponível) — o gate Android-only vive no [UpdateBannerViewModel.enabled].
+/// In-app update notice (plan 44, step 3). Renders nothing when there is
+/// no new version to announce (iOS, no update, dismissed, manifest
+/// unavailable) — the Android-only gate lives in [UpdateBannerViewModel.enabled].
 ///
-/// Dispara o check silencioso no primeiro mount (= startup da Home). Tocar
-/// baixa o `PiTether.apk` direto; o X dispensa (persistido por versão).
+/// Triggers the silent check on first mount (= Home startup). Tapping
+/// downloads the `PiTether.apk` directly; the X dismisses (persisted per version).
 class UpdateBanner extends StatefulWidget {
   const UpdateBanner({super.key});
 
@@ -23,8 +23,8 @@ class _UpdateBannerState extends State<UpdateBanner> {
   @override
   void initState() {
     super.initState();
-    // `context.read` é seguro no initState (não assina). Best-effort: o check
-    // se auto-silencia em qualquer falha e é no-op fora do Android.
+    // `context.read` is safe in initState (does not subscribe). Best-effort: the check
+    // auto-silences on any failure and is a no-op outside Android.
     context.read<UpdateBannerViewModel>().check();
   }
 
@@ -38,8 +38,8 @@ class _UpdateBannerState extends State<UpdateBanner> {
   }
 }
 
-/// Card discreto no topo da Home (abaixo do título, acima da lista). Tocar no
-/// corpo baixa; o X dispensa.
+/// Discreet card at the top of Home (below the title, above the list). Tapping the
+/// body downloads; the X dismisses.
 class _UpdateCard extends StatelessWidget {
   const _UpdateCard({required this.info});
 

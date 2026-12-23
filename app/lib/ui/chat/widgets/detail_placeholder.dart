@@ -2,8 +2,8 @@ import 'package:app/ui/core/themes/themes.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-/// Estado vazio do painel detail no modo tablet — mostrado enquanto
-/// nenhuma sessão foi selecionada (o app inicia assim, de propósito).
+/// Empty state of the detail pane in tablet mode — shown while no session has
+/// been selected (the app starts this way, on purpose).
 class DetailPlaceholder extends StatelessWidget {
   const DetailPlaceholder({super.key});
 

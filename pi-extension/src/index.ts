@@ -10,16 +10,18 @@
  *   /pi-tether pair    shows QR for new peers (started, async → paired via auto-listener)
  *   /pi-tether stop    closes everything (any → idle)
  *
- * Pairing (post plano 06 — sem Noise XX):
- *   App envia inner `pair_request` (id, token, device_name) sobre canal opaco.
- *   Pi valida o token via qrSession.consumeToken, salva peer em peers.json
- *   {name, remote_epk, paired_at} e responde com `pair_ok` (ou `pair_error`).
- *   `ct` é base64(JSON.stringify(inner)) — sem cifra, sem MAC.
+ * Pairing (post plan 06 — no Noise XX):
+ *   App sends inner `pair_request` (id, token, device_name) over an opaque
+ *   channel. Pi validates the token via qrSession.consumeToken, saves the
+ *   peer in peers.json {name, remote_epk, paired_at} and replies with
+ *   `pair_ok` (or `pair_error`). `ct` is base64(JSON.stringify(inner)) —
+ *   no cipher, no MAC.
  *
- * Reconexão de peer conhecido:
- *   Se uma mensagem chega em estado `started` vinda de um epk presente em
- *   peers.json, o auto-listener promove direto pra `paired` sem novo
- *   pair_request, criando o PlainPeerChannel e roteando a mensagem.
+ * Reconnection of a known peer:
+ *   If a message arrives in `started` state from an epk present in
+ *   peers.json, the auto-listener promotes it straight to `paired` without
+ *   a new pair_request, creating the PlainPeerChannel and routing the
+ *   message.
  *
  * Architecture note — why we don't use AgentBridge directly here:
  *   AgentBridge.beforeToolCallHook is designed to be passed to createAgentSession().
@@ -300,7 +302,7 @@ let _myRoomMeta: { name: string; cwd: string; model?: string; thinking?: Thinkin
 let _currentModel: string | undefined = undefined;  // last-known model name
 let _currentThinking: ThinkingLevel | undefined = undefined;  // last-known thinking level
 
-// ── Agent-network session (plano 19) ──────────────────────────────────────────
+// ── Agent-network session (plan 19) ──────────────────────────────────────────
 // MeshNode owns both the local UDS mesh (SessionPeer) and the optional
 // cross-PC relay bridge (BrokerRemote + PiForwardClient). The bridge is
 // attached via `_meshNode.attachBridge()` once the relay WS is up and this
@@ -338,7 +340,7 @@ function _refreshPairingsCache(): void {
     .catch(() => { /* keep prior cached value */ });
 }
 
-/** Friendly model name for room_meta (plano 18). undefined when SDK has none yet. */
+/** Friendly model name for room_meta (plan 18). undefined when SDK has none yet. */
 function _currentModelName(): string | undefined {
   return _currentModel;
 }
@@ -797,7 +799,7 @@ async function _attemptReconnect(
   try {
     // Replay the same room identity from _cmdStart. Without this the relay
     // would log this WS as a default-room peer and the app would see a
-    // phantom "legacy session" appear (regression of plano 17 + 18).
+    // phantom "legacy session" appear (regression of plan 17 + 18).
     await relay.connect({
       ...(_myRoomId ? { roomId: _myRoomId } : {}),
       ...(_myRoomMeta ? { roomMeta: _myRoomMeta } : {}),
@@ -1106,7 +1108,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
     return undefined;
   });
 
-  // Track active model so the app can show it in the SessionTile (plano 18).
+  // Track active model so the app can show it in the SessionTile (plan 18).
   // SDK fires model_select on settings load + every user switch. We cache the
   // friendly name and broadcast a room_meta_update so the relay can fan it
   // out to subscribed apps without needing a new pair.
@@ -2263,7 +2265,7 @@ async function _cmdRelay(arg: string, ctx: ExtensionContext): Promise<void> {
   }
 }
 
-// ── Agent-network commands (plano 19) ─────────────────────────────────────────
+// ── Agent-network commands (plan 19) ─────────────────────────────────────────
 
 function _resolveExtensionDir(): string {
   // dist/index.js → dist; skills sit at <extensionRoot>/skills/. When we run
@@ -2761,7 +2763,7 @@ export function _routeClientMessageFrom(
       break;
     }
     case "approve_tool":
-      // Approval gate was removed (plano 10.2 revisado). Type kept in
+      // Approval gate was removed (plan 10.2 revisado). Type kept in
       // ClientMessage for forward-compat with a future permissions model;
       // ignore silently if the app still sends it from an older build.
       break;
