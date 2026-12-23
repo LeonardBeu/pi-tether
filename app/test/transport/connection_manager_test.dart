@@ -1133,6 +1133,23 @@ void _registerRoomsTests() {
         final snapshots = <Map<String, List<RoomInfo>>>[];
         final sub = cm.roomsStream.listen(snapshots.add);
 
+        // Waits for the NEXT rooms-stream emit instead of sleeping on
+        // wall-clock. The emit is a chain of event-loop hops (broadcast
+        // control delivery → Timer(Duration.zero) debounce → broadcast
+        // rooms delivery); a fixed sleep can resume the test before the
+        // chain lands under CI load — the pre-existing flake on the
+        // `expect(snapshots, isNotEmpty)` below. Each pushControl below
+        // is guaranteed to mark rooms dirty, so an emit always follows.
+        Future<void> awaitEmit() {
+          final completer = Completer<void>();
+          late final StreamSubscription<Map<String, List<RoomInfo>>> s;
+          s = cm.roomsStream.listen((_) {
+            s.cancel();
+            completer.complete();
+          });
+          return completer.future;
+        }
+
         ch.pushControl(const RoomAnnounced(
           peer: 'epkA',
           roomId: 'r1',
@@ -1140,7 +1157,7 @@ void _registerRoomsTests() {
           cwd: '/Users/x',
           startedAt: 1000,
         ));
-        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await awaitEmit();
 
         expect(cm.roomsFor('epkA'), hasLength(1));
         expect(cm.roomsFor('epkA').single.roomId, 'r1');
@@ -1151,7 +1168,7 @@ void _registerRoomsTests() {
           roomId: 'r1',
           sinceTs: 2000,
         ));
-        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await awaitEmit();
         // Plan-17 follow-up: RoomEnded keeps the room CACHED so the
         // tile stays in Home (marked offline) — only the live set
         // shrinks. isRoomLive now distinguishes the two.
@@ -1162,7 +1179,7 @@ void _registerRoomsTests() {
           RoomInfo(roomId: 'rA', startedAt: 3000, cwd: '/a'),
           RoomInfo(roomId: 'rB', startedAt: 4000, cwd: '/b'),
         ]));
-        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await awaitEmit();
         // Plan-17 follow-up: snapshots MERGE with cached rooms (so a
         // room going offline keeps its tile). r1 is still in cache
         // (offline), rA and rB are now live → total 3.
