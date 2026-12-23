@@ -14,6 +14,9 @@ use relay::{
 };
 use tower::ServiceExt;
 
+/// Serializes tests that touch push env vars (they run in parallel threads).
+static PUSH_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn b64url(s: &str) -> String {
     B64URL_PADDED.encode(s)
 }
@@ -206,6 +209,7 @@ async fn body_json(resp: axum::response::Response) -> serde_json::Value {
 
 #[tokio::test]
 async fn push_handlers_roundtrip() {
+    let _lock = PUSH_ENV_LOCK.lock().unwrap();
     let app = build_router(test_state());
 
     // GET /push/vapid → 65-byte uncompressed point.
@@ -300,4 +304,115 @@ async fn push_handlers_roundtrip() {
         .await
         .unwrap();
     assert_eq!(body_json(resp).await["removed"], false);
+}
+
+// ── Proof-of-possession signatures (Fix 3) ───────────────────────────────
+
+use base64::engine::general_purpose::STANDARD as B64_STD;
+use ed25519_dalek::{Signer, SigningKey};
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+fn canonical_push_bytes(peer_id: &str, endpoint: &str, ts: i64) -> Vec<u8> {
+    let mut v = b"pitether-push-v1".to_vec();
+    v.extend_from_slice(peer_id.as_bytes());
+    v.extend_from_slice(endpoint.as_bytes());
+    v.extend_from_slice(ts.to_string().as_bytes());
+    v
+}
+
+fn sign_push(sk: &SigningKey, peer_id: &str, endpoint: &str, ts: i64) -> String {
+    B64_STD.encode(sk.sign(&canonical_push_bytes(peer_id, endpoint, ts)).to_bytes())
+}
+
+fn put_sub(peer_id: &str, endpoint: &str, ts: Option<i64>, sig: Option<String>) -> axum::http::Request<Body> {
+    let mut v = serde_json::json!({
+        "peer_id": peer_id,
+        "endpoint": endpoint,
+        "keys": {"p256dh": b64url("aa"), "auth": b64url("bb")},
+    });
+    if let Some(ts) = ts { v["ts"] = serde_json::json!(ts); }
+    if let Some(sig) = sig { v["sig"] = serde_json::json!(sig); }
+    Request::builder()
+        .method("PUT")
+        .uri("/push/subscribe")
+        .header("content-type", "application/json")
+        .body(Body::from(v.to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn push_subscribe_valid_sig_ok() {
+    let sk = SigningKey::generate(&mut rand::thread_rng());
+    let peer_id = B64_STD.encode(sk.verifying_key().to_bytes());
+    let endpoint = "https://push.example/valid";
+    let ts = now_secs();
+    let sig = sign_push(&sk, &peer_id, endpoint, ts);
+
+    let app = build_router(test_state());
+    let resp = app.oneshot(put_sub(&peer_id, endpoint, Some(ts), Some(sig))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(body_json(resp).await["ok"], true);
+}
+
+#[tokio::test]
+async fn push_subscribe_wrong_key_sig_401() {
+    let sk = SigningKey::generate(&mut rand::thread_rng());
+    let other = SigningKey::generate(&mut rand::thread_rng());
+    let peer_id = B64_STD.encode(sk.verifying_key().to_bytes());
+    let endpoint = "https://push.example/wrongkey";
+    let ts = now_secs();
+    // Signed with the WRONG key, presented as peer_id's.
+    let sig = sign_push(&other, &peer_id, endpoint, ts);
+
+    let app = build_router(test_state());
+    let resp = app.oneshot(put_sub(&peer_id, endpoint, Some(ts), Some(sig))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn push_subscribe_stale_ts_401() {
+    let sk = SigningKey::generate(&mut rand::thread_rng());
+    let peer_id = B64_STD.encode(sk.verifying_key().to_bytes());
+    let endpoint = "https://push.example/stale";
+    let ts = now_secs() - 700; // outside the ±10 min window
+    let sig = sign_push(&sk, &peer_id, endpoint, ts);
+
+    let app = build_router(test_state());
+    let resp = app.oneshot(put_sub(&peer_id, endpoint, Some(ts), Some(sig))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn push_subscribe_unsigned_accepted_by_default() {
+    let _lock = PUSH_ENV_LOCK.lock().unwrap();
+    // Rollout window: unsigned requests pass (warn logged) unless strict.
+    // unsafe: test-local env manipulation; no other test reads this var.
+    unsafe { std::env::remove_var("PITETHER_PUSH_REQUIRE_SIG") };
+    let peer_id = B64_STD.encode([7u8; 32]);
+    let app = build_router(test_state());
+    let resp = app
+        .oneshot(put_sub(&peer_id, "https://push.example/unsigned", None, None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn push_subscribe_unsigned_401_when_strict() {
+    let _lock = PUSH_ENV_LOCK.lock().unwrap();
+    unsafe { std::env::set_var("PITETHER_PUSH_REQUIRE_SIG", "1") };
+    let peer_id = B64_STD.encode([8u8; 32]);
+    let app = build_router(test_state());
+    let resp = app
+        .oneshot(put_sub(&peer_id, "https://push.example/strict", None, None))
+        .await
+        .unwrap();
+    unsafe { std::env::remove_var("PITETHER_PUSH_REQUIRE_SIG") };
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
