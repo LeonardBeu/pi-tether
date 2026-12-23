@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -8,11 +9,98 @@ use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD as B64, URL_SAFE as B64URL_PADDED},
 };
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
+
+use crate::identity::decode_ed25519_public_key;
 
 use super::sender::PushSender;
 use super::store::PushStore;
 use super::{should_notify, spawn_notify};
+
+/// Counter of unsigned push calls accepted during the rollout window (logged
+/// in the warn line; "metric-ish" — flip PITETHER_PUSH_REQUIRE_SIG=1 to end it).
+static UNSIGNED_PUSH_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// Domain-separation prefix for push proof-of-possession signatures.
+const PUSH_SIG_DOMAIN: &[u8] = b"pitether-push-v1";
+
+/// Replay window for push signatures: ±10 minutes around now.
+/// shortcut: replay within ±10 min is accepted — endpoint URL rotation is
+/// the nonce here; tighten to single-use nonces only if abuse shows up.
+const PUSH_SIG_WINDOW_SECS: i64 = 600;
+
+/// Canonical bytes signed by the client:
+/// `b"pitether-push-v1" || peer_id || endpoint || ts` (ts as decimal string).
+fn canonical_push_bytes(peer_id: &str, endpoint: &str, ts: i64) -> Vec<u8> {
+    let mut v = PUSH_SIG_DOMAIN.to_vec();
+    v.extend_from_slice(peer_id.as_bytes());
+    v.extend_from_slice(endpoint.as_bytes());
+    v.extend_from_slice(ts.to_string().as_bytes());
+    v
+}
+
+fn require_push_sig() -> bool {
+    std::env::var("PITETHER_PUSH_REQUIRE_SIG")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
+
+fn unauthorized(msg: impl std::fmt::Display) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({ "ok": false, "error": msg.to_string() })),
+    )
+        .into_response()
+}
+
+/// Proof-of-possession check for push subscribe/unsubscribe.
+///
+/// With `ts`+`sig`: verify an Ed25519 signature over the canonical bytes
+/// against peer_id's pubkey (same b64 pubkey / b64 sig formats as mesh),
+/// rejecting ts outside ±10 min. Without both: accepted during the rollout
+/// window with a warn (counter included) unless PITETHER_PUSH_REQUIRE_SIG=1.
+fn check_push_auth(
+    peer_id: Option<&str>,
+    endpoint: &str,
+    ts: Option<i64>,
+    sig: Option<String>,
+) -> Result<(), String> {
+    match (ts, sig) {
+        (Some(ts), Some(sig)) => {
+            let peer_id = peer_id.ok_or("sig requires peer_id")?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            if (now - ts).abs() > PUSH_SIG_WINDOW_SECS {
+                return Err("ts outside ±10 min window".to_string());
+            }
+            let pk = decode_ed25519_public_key(peer_id)
+                .map_err(|_| "peer_id is not a valid base64 pubkey".to_string())?;
+            let vk = VerifyingKey::from_bytes(&pk).map_err(|_| "peer_id is not an Ed25519 key".to_string())?;
+            let sig_bytes: [u8; 64] = B64
+                .decode(&sig)
+                .map_err(|_| "sig is not valid base64".to_string())?
+                .try_into()
+                .map_err(|_| "sig is not 64 bytes".to_string())?;
+            vk.verify_strict(
+                &canonical_push_bytes(peer_id, endpoint, ts),
+                &Signature::from_bytes(&sig_bytes),
+            )
+            .map_err(|_| "signature verification failed".to_string())
+        }
+        (None, None) => {
+            if require_push_sig() {
+                return Err("signed proof-of-possession required".to_string());
+            }
+            let n = UNSIGNED_PUSH_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+            tracing::warn!(count = n, "unsigned push call accepted (rollout window; set PITETHER_PUSH_REQUIRE_SIG=1 for strict)");
+            Ok(())
+        }
+        _ => Err("ts and sig must be provided together".to_string()),
+    }
+}
 
 fn bad_request(msg: impl std::fmt::Display) -> Response {
     (
@@ -44,6 +132,10 @@ pub struct SubscribeRequest {
     pub peer_id: String,
     pub endpoint: String,
     pub keys: KeysRequest,
+    /// Unix seconds + Ed25519 sig over the canonical bytes (see check_push_auth).
+    /// Both optional during the rollout window; required when strict.
+    pub ts: Option<i64>,
+    pub sig: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +151,14 @@ pub async fn subscribe(
 ) -> Response {
     if req.endpoint.is_empty() || req.peer_id.is_empty() || req.keys.p256dh.is_empty() || req.keys.auth.is_empty() {
         return bad_request("peer_id, endpoint and keys must be non-empty");
+    }
+    if let Err(e) = check_push_auth(
+        Some(&req.peer_id),
+        &req.endpoint,
+        req.ts,
+        req.sig.clone(),
+    ) {
+        return unauthorized(e);
     }
     match store.upsert_subscription(
         &req.endpoint,
@@ -82,6 +182,12 @@ pub async fn subscribe(
 #[derive(Deserialize)]
 pub struct UnsubscribeRequest {
     pub endpoint: String,
+    #[serde(default)]
+    pub peer_id: Option<String>,
+    #[serde(default)]
+    pub ts: Option<i64>,
+    #[serde(default)]
+    pub sig: Option<String>,
 }
 
 /// DELETE /push/unsubscribe.
@@ -89,6 +195,14 @@ pub async fn unsubscribe(
     State(store): State<Arc<PushStore>>,
     Json(req): Json<UnsubscribeRequest>,
 ) -> Response {
+    if let Err(e) = check_push_auth(
+        req.peer_id.as_deref(),
+        &req.endpoint,
+        req.ts,
+        req.sig.clone(),
+    ) {
+        return unauthorized(e);
+    }
     match store.remove_subscription(&req.endpoint) {
         Ok(removed) => (
             StatusCode::OK,

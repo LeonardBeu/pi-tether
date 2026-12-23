@@ -23,6 +23,25 @@ use axum::{
 use axum::extract::ws::WebSocketUpgrade;
 use tower_http::cors::CorsLayer;
 
+/// One-time warn when WS upgrades carry an Origin but no allowlist is set.
+static ORIGIN_ALLOWLIST_WARNED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// WS Origin policy: if the upgrade request carries an `Origin` header it must
+/// appear in the configured allowlist (`PITETHER_CORS_ORIGINS`); when the
+/// allowlist is empty, all origins are allowed (with a one-time warn).
+/// Requests without an Origin (native pi extension, Dart clients, curl)
+/// always pass.
+fn ws_origin_allowed(origin: &str, allowlist: &[String]) -> bool {
+    if allowlist.is_empty() {
+        if !ORIGIN_ALLOWLIST_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!("WS Origin allowlist unset (PITETHER_CORS_ORIGINS) — allowing all origins");
+        }
+        return true;
+    }
+    allowlist.iter().any(|o| o == origin)
+}
+
 pub use handlers::pi_forward::MeshAuthCache;
 pub use mesh::MeshStore;
 pub use push::sender::PushSender;
@@ -216,10 +235,19 @@ fn web_not_configured() -> Response {
 }
 async fn root_or_ws_handler(
     ws: Option<WebSocketUpgrade>,
+    headers: axum::http::HeaderMap,
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
 ) -> Response {
     if let Some(ws) = ws {
+        if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+            if !ws_origin_allowed(origin, &state.cors_origins) {
+                return Response::builder()
+                    .status(axum::http::StatusCode::FORBIDDEN)
+                    .body(Body::from("origin not allowed"))
+                    .expect("valid response");
+            }
+        }
         return ws.on_upgrade(move |socket| handlers::peer::handle_peer(socket, addr, state));
     }
     let index = match state.web_dir.as_deref() {

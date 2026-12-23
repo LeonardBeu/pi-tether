@@ -4,6 +4,12 @@ import 'package:dio/dio.dart';
 
 import 'package:app/data/mesh/mesh_client.dart';
 
+/// Canonical bytes for push proof-of-possession: the relay verifies an
+/// Ed25519 signature over `b"pitether-push-v1" || peer_id || endpoint || ts`
+/// (ts as decimal string). Keep in sync with relay/src/push/handler.rs.
+List<int> buildPushSigBytes(String peerId, String endpoint, int ts) =>
+    utf8.encode('pitether-push-v1$peerId$endpoint$ts');
+
 /// Outcome of the relay calls. DioExceptions never escape — every
 /// branch returns a sealed result, same contract as [MeshClient].
 sealed class PushOpResult {
@@ -81,20 +87,27 @@ class PushClient {
   }
 
   /// `PUT /push/subscribe` — register the endpoint + keys for [peerId].
+  /// [ts]/[sig] carry the Ed25519 proof-of-possession (see
+  /// [buildPushSigBytes]); omitted while the rollout window is lenient.
   Future<PushOpResult> subscribe({
     required String peerId,
     required String endpoint,
     required String p256dh,
     required String auth,
+    int? ts,
+    String? sig,
   }) async {
     try {
+      final reqBody = <String, Object?>{
+        'peer_id': peerId,
+        'endpoint': endpoint,
+        'keys': {'p256dh': p256dh, 'auth': auth},
+        'ts': ?ts,
+        'sig': ?sig,
+      };
       final response = await _dio.putUri<Object?>(
         _pushUri('/subscribe'),
-        data: jsonEncode({
-          'peer_id': peerId,
-          'endpoint': endpoint,
-          'keys': {'p256dh': p256dh, 'auth': auth},
-        }),
+        data: jsonEncode(reqBody),
         options: Options(
           responseType: ResponseType.plain,
           contentType: 'application/json',
@@ -111,11 +124,24 @@ class PushClient {
   }
 
   /// `DELETE /push/unsubscribe` — drop the endpoint server-side.
-  Future<PushOpResult> unsubscribe({required String endpoint}) async {
+  /// [peerId]/[ts]/[sig] carry the proof-of-possession; omitted while the
+  /// rollout window is lenient.
+  Future<PushOpResult> unsubscribe({
+    required String endpoint,
+    String? peerId,
+    int? ts,
+    String? sig,
+  }) async {
     try {
+      final reqBody = <String, Object?>{
+        'endpoint': endpoint,
+        'peer_id': ?peerId,
+        'ts': ?ts,
+        'sig': ?sig,
+      };
       final response = await _dio.deleteUri<Object?>(
         _pushUri('/unsubscribe'),
-        data: jsonEncode({'endpoint': endpoint}),
+        data: jsonEncode(reqBody),
         options: Options(
           responseType: ResponseType.plain,
           contentType: 'application/json',

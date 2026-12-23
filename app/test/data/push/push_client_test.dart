@@ -128,6 +128,35 @@ void main() {
       expect(sent['peer_id'], 'peer-abc');
       expect(sent['endpoint'], 'https://push.example/sub/1');
       expect(sent['keys'], {'p256dh': 'p256dh-key', 'auth': 'auth-key'});
+      // No proof fields when ts/sig omitted (lenient rollout window).
+      expect(sent.containsKey('ts'), isFalse);
+      expect(sent.containsKey('sig'), isFalse);
+    });
+
+    test('subscribe: carries ts + sig proof-of-possession when given',
+        () async {
+      final adapter = _StubAdapter()
+        ..on('PUT', '/push/subscribe', const _Reply(200, '{"ok":true}'));
+      final result = await _makeClient(adapter).subscribe(
+        peerId: 'peer-abc',
+        endpoint: 'https://push.example/sub/1',
+        p256dh: 'p256dh-key',
+        auth: 'auth-key',
+        ts: 1700000000,
+        sig: 'c2ln',
+      );
+      expect(result, isA<PushOpOk>());
+      final sent = jsonDecode(adapter.lastBody!) as Map<String, Object?>;
+      expect(sent['ts'], 1700000000);
+      expect(sent['sig'], 'c2ln');
+    });
+
+    test('buildPushSigBytes matches the relay canonical contract', () {
+      // b"pitether-push-v1" || peer_id || endpoint || ts (decimal string)
+      expect(
+        buildPushSigBytes('peer-abc', 'https://push.example/sub/1', 1700000000),
+        utf8.encode('pitether-push-v1peer-abchttps://push.example/sub/1' + '1700000000'),
+      );
     });
 
     test('unsubscribe: DELETEs {"endpoint":...} and accepts {ok:true}',
@@ -139,6 +168,26 @@ void main() {
       expect(result, isA<PushOpOk>());
       final sent = jsonDecode(adapter.lastBody!) as Map<String, Object?>;
       expect(sent['endpoint'], 'https://push.example/sub/1');
+      expect(sent.containsKey('peer_id'), isFalse);
+      expect(sent.containsKey('ts'), isFalse);
+      expect(sent.containsKey('sig'), isFalse);
+    });
+
+    test('unsubscribe: carries peer_id + ts + sig when given', () async {
+      final adapter = _StubAdapter()
+        ..on('DELETE', '/push/unsubscribe', const _Reply(200, '{"ok":true}'));
+      final result = await _makeClient(adapter).unsubscribe(
+        endpoint: 'https://push.example/sub/1',
+        peerId: 'peer-abc',
+        ts: 1700000000,
+        sig: 'c2ln',
+      );
+      expect(result, isA<PushOpOk>());
+      final sent = jsonDecode(adapter.lastBody!) as Map<String, Object?>;
+      expect(sent['endpoint'], 'https://push.example/sub/1');
+      expect(sent['peer_id'], 'peer-abc');
+      expect(sent['ts'], 1700000000);
+      expect(sent['sig'], 'c2ln');
     });
 
     test('failure branch: unparsable body on 200 → PushOpFailure', () async {

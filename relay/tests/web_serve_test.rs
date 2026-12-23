@@ -68,6 +68,42 @@ async fn health_survives_web_config() {
     assert_eq!(get(port, "/health").await.status().as_u16(), 200);
 }
 
+async fn ws_upgrade(port: u16, origin: Option<&str>) -> Result<(), String> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let mut req = format!("ws://127.0.0.1:{port}/").into_client_request().unwrap();
+    if let Some(o) = origin {
+        req.headers_mut().insert("origin", o.parse().unwrap());
+    }
+    let (mut ws, _) = tokio_tungstenite::connect_async(req)
+        .await
+        .map_err(|e| e.to_string())?;
+    // A successful upgrade means the handshake completed; close cleanly.
+    ws.close(None).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ws_upgrade_allows_configured_origin() {
+    let (port, _web) = start_relay_with_web(&["index.html"], &["http://localhost:5000"]).await;
+    ws_upgrade(port, Some("http://localhost:5000")).await.unwrap();
+}
+
+#[tokio::test]
+async fn ws_upgrade_rejects_unlisted_origin() {
+    let (port, _web) = start_relay_with_web(&["index.html"], &["http://localhost:5000"]).await;
+    let err = ws_upgrade(port, Some("http://evil.example")).await.unwrap_err();
+    assert!(err.contains("403"), "expected 403, got: {err}");
+}
+
+#[tokio::test]
+async fn ws_upgrade_passes_without_origin() {
+    // Native clients (pi extension, Dart, curl) send no Origin → always pass,
+    // even when an allowlist is configured.
+    let (port, _web) = start_relay_with_web(&["index.html"], &["http://localhost:5000"]).await;
+    ws_upgrade(port, None).await.unwrap();
+}
+
 #[tokio::test]
 async fn traversal_above_web_dir_is_404() {
     let (port, _web) = start_relay_with_web(&["index.html"], &[]).await;
