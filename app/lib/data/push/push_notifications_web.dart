@@ -5,6 +5,7 @@ import 'package:web/web.dart' as web;
 
 import 'package:app/data/push/push_notifications.dart';
 import 'package:app/data/push/push_prefs_store.dart';
+import 'package:app/data/push/push_restore.dart';
 import 'package:app/data/push/push_state.dart';
 import 'package:app/data/push/url_base64.dart';
 
@@ -60,6 +61,7 @@ class PushNotificationsWeb implements PushNotifications {
 
   /// Last failure reason (for the JS hook + debugging). Null after a
   /// successful enable/disable.
+  @override
   String? get lastError => _lastError;
 
   bool get _pushSupported => js.swReadyAvailable();
@@ -175,8 +177,13 @@ class PushNotificationsWeb implements PushNotifications {
       final registration = await js.serviceWorkerReady();
       final subscription = await js.pushGetSubscription(registration);
       if (subscription == null) {
-        // Subscription gone (cleared site storage) — stale flag.
-        await _prefs.clearEndpoint();
+        // Subscription gone (cleared site storage) — stale flag. The relay
+        // row is dead too; deregister it before clearing the local flag (R4).
+        await cleanupGoneSubscription(
+          endpoint: endpoint,
+          deleteSubscribe: deleteSubscribe,
+          clearEndpoint: _prefs.clearEndpoint,
+        );
         _state = PushState.disabled;
         return;
       }

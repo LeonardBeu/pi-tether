@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:app/data/push/push_client.dart';
+import 'package:app/data/push/push_restore.dart';
 import 'package:app/data/push/url_base64.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -145,6 +146,33 @@ void main() {
         ..on('GET', '/push/vapid', const _Reply(200, 'not-json'));
       final result = await _makeClient(adapter).vapidPublicKey();
       expect(result, isA<PushOpFailure>());
+    });
+  });
+
+  // R4 client: restoreIfEnabled deregisters the dead relay row when the
+  // local subscription is gone (the seam it runs through — VM-safe).
+  group('cleanupGoneSubscription', () {
+    test('deregisters the stale endpoint, then clears the flag', () async {
+      final calls = <String>[];
+      await cleanupGoneSubscription(
+        endpoint: 'https://push.example/sub/1',
+        deleteSubscribe: (e) async {
+          calls.add('delete:$e');
+          return true;
+        },
+        clearEndpoint: () async => calls.add('clear'),
+      );
+      expect(calls, ['delete:https://push.example/sub/1', 'clear']);
+    });
+
+    test('clears the flag even when the relay call throws', () async {
+      final calls = <String>[];
+      await cleanupGoneSubscription(
+        endpoint: 'https://push.example/sub/1',
+        deleteSubscribe: (e) async => throw StateError('relay down'),
+        clearEndpoint: () async => calls.add('clear'),
+      );
+      expect(calls, ['clear']);
     });
   });
 }

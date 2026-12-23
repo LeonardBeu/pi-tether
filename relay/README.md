@@ -117,6 +117,7 @@ state at the next mutation.
 | `PITETHER_MESH_DB_PATH` | `/data/mesh.db` in Docker · `data/mesh.db` (cwd-relative) for bare-metal builds | Path to the SQLite database that stores signed membership versions. The parent directory is created automatically on first boot. The Docker image presets this to `/data/mesh.db` and declares `/data` as a volume — see the volume note above |
 | `PITETHER_WEB_DIR` | `/web` in Docker · unset (no web app) bare-metal | Directory served as the Flutter web app, same-origin on the relay port. The Docker image bakes `flutter build web` output into `/web`; set to empty to run relay-only |
 | `PITETHER_CORS_ORIGINS` | _(none)_ | Comma-separated origins allowed to call `/mesh/*` from a browser on another origin. Same-origin web app needs none |
+| `PITETHER_VAPID_SUB` | `mailto:admin@pi-tether.invalid` | VAPID `sub` contact for web-push JWTs. Apple's push service is the strictest validator and rejects JWTs without a valid, non-localhost `sub` (iOS); set a real `mailto:`/`https://` contact in production |
 | `RUST_LOG` | _(none)_ | Log level filter — e.g. `info`, `debug`, `warn` |
 
 Example with a custom port and logging (volume mount is the same):
