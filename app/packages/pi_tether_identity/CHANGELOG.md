@@ -47,7 +47,6 @@ Initial release — Wave 1 of `plan/23-owner-key-sync.md`.
 ### Known limitations
 
 - Android has no live sync between active devices — only
-  restore-to-new-device. See `plan/26-android-live-sync.md` (future).
-- No cross-ecosystem sync (iOS ↔ Android). See
-  `plan/24-key-recovery-export.md` (future).
-- No revoke per device. See `plan/25-per-device-identity.md` (future).
+  restore-to-new-device (future; no plan in this repo).
+- No cross-ecosystem sync (iOS ↔ Android) (future; no plan in this repo).
+- No revoke per device (future; no plan in this repo).

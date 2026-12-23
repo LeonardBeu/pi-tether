@@ -2,7 +2,7 @@
 // the extension_ui_request/response contract.
 //
 // pi-ask (when installed) runs ask_user in the Pi TUI on the desktop AND emits
-// a same-process event contract on `pi.events` (docs/remote-events.md):
+// a same-process event contract on `pi.events` (pi-ask package docs/remote-events.md):
 //
 //   @eko24ive/pi-ask:started      { flowId, toolCallId?, source, title?, questions[] }
 //   @eko24ive/pi-ask:submit       { requestId, flowId, response }   // we emit this
