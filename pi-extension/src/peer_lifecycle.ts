@@ -598,14 +598,18 @@ async function _handlePairRequest(
 
   const status = qrSession.consumeToken(inner.token);
   if (status !== "ok") {
-    const code: PairErrorCode =
-      status === "expired"  ? "token_expired"
-      : status === "consumed" ? "token_consumed"
-      : "token_unknown";
-    const msg =
-      code === "token_expired"  ? "Ephemeral token expired. Generate a new QR with /pi-tether pair."
-      : code === "token_consumed" ? "Token already consumed by another pair_request."
-      : "Token was not issued by this Pi.";
+    let code: PairErrorCode;
+    if (status === "expired") code = "token_expired";
+    else if (status === "consumed") code = "token_consumed";
+    else code = "token_unknown";
+    let msg: string;
+    if (code === "token_expired") {
+      msg = "Ephemeral token expired. Generate a new QR with /pi-tether pair.";
+    } else if (code === "token_consumed") {
+      msg = "Token already consumed by another pair_request.";
+    } else {
+      msg = "Token was not issued by this Pi.";
+    }
     sendError(code, msg);
     return;
   }

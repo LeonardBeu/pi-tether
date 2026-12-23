@@ -403,7 +403,7 @@ const THINKING_MAX_CHARS = 16 * 1024;
 
 function _truncateThinking(text: string): string {
   return text.length > THINKING_MAX_CHARS
-    ? text.slice(0, THINKING_MAX_CHARS) + "… (truncated)"
+    ? `${text.slice(0, THINKING_MAX_CHARS)}… (truncated)`
     : text;
 }
 
