@@ -111,6 +111,43 @@ fn should_notify_maps_every_ct() {
     assert!(should_notify(dest, "!!!not-base64!!!").is_none());
 }
 
+#[test]
+fn should_notify_tag_uses_frame_id_and_truncates_utf8_safely() {
+    let dest = "peer-xyz";
+
+    // I4: the frame's own id goes into the tag, so a replayed push replaces
+    // its twin instead of stacking; falls back to the ct name when absent.
+    let p = should_notify(
+        dest,
+        &ct(r#"{"type":"extension_ui_request","method":"select","title":"Pick one","id":"req_7"}"#),
+    )
+    .unwrap();
+    assert_eq!(p.tag, "peer:peer-xyz:req_7");
+    let p = should_notify(dest, &ct(r#"{"type":"agent_done","in_reply_to":"turn_3"}"#)).unwrap();
+    assert_eq!(p.tag, "peer:peer-xyz:turn_3");
+
+    // I1: a multi-byte question longer than the sender's plaintext cap is cut
+    // at a char boundary; the serialized payload then fits and stays valid UTF-8.
+    // (STANDARD base64 — should_notify decodes with it, and emoji bytes can
+    // contain +// that URL_SAFE would mis-encode.)
+    let long = "🎛é".repeat(2000); // 3+2 bytes per char, ~10000 bytes
+    let frame = format!(r#"{{"type":"extension_ui_request","method":"input","title":"{}"}}"#, long);
+    let p = should_notify(
+        dest,
+        &base64::engine::general_purpose::STANDARD.encode(frame),
+    )
+    .unwrap();
+    let json = serde_json::json!({"title": p.title, "body": p.body, "tag": p.tag}).to_string();
+    assert!(
+        json.len() <= 4096 - 86 - 16 - 1,
+        "serialized payload must fit the sender cap, got {}",
+        json.len()
+    );
+    assert!(!p.body.is_empty(), "body must not truncate to nothing");
+    assert!(p.body.is_char_boundary(p.body.len()));
+    assert_eq!(std::str::from_utf8(p.body.as_bytes()).unwrap(), p.body);
+}
+
 // ── VAPID keypair ────────────────────────────────────────────────────────
 
 #[test]

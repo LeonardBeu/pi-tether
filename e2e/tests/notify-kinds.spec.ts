@@ -2,8 +2,8 @@
  * Notify-kind e2e: pure relay→mock, no page. /push-test injects frames
  * through the same notify pipeline the offline drop uses; a fake subscription
  * in the relay store makes spawn_notify deliver via the override sender to
- * the mock's /push recorder. Asserts per-kind bodies and that tags differ
- * between kinds (peer:<id>:<kind>).
+ * the mock's /push recorder. Asserts the notify policy: turn-end and
+ * questions push (tags peer:<id>:<frame-id-or-ct>), tool results stay silent.
  */
 import { expect, test } from "@playwright/test";
 import { getMockState, resetMock } from "./seed.ts";
@@ -49,7 +49,7 @@ test.beforeAll(async () => {
   expect(res.ok).toBeTruthy();
 });
 
-test("notify kinds: turn ended, tool error, asked-user — bodies and tags", async () => {
+test("notify kinds: turn ended and asked-user push, tool results stay silent", async () => {
   await resetMock();
 
   // 1. TURN ENDED: agent_done → "Turn complete".
@@ -57,28 +57,32 @@ test("notify kinds: turn ended, tool error, asked-user — bodies and tags", asy
   const done = await pushWith("Turn complete");
   expect(done, "agent_done push missing").toBeDefined();
   expect(done!["title"]).toBe("Pi Tether");
+  // No frame id → tag falls back to the ct name.
   expect(done!["tag"]).toBe(`peer:${PEER}:agent_done`);
 
-  // 2. ERROR: tool_result is_error → "Tool <name> failed" + detail.
+  // 2. ASKED-USER: select with title → title as body; frame id goes into the
+  //    tag (I4 — a replayed push replaces its twin instead of stacking).
+  await inject({
+    type: "extension_ui_request",
+    payload: { method: "select", title: "Pick your model", id: "nk_1" },
+  });
+  const ask = await pushWith("Pick your model");
+  expect(ask, "ask push missing").toBeDefined();
+  expect(ask!["tag"]).toBe(`peer:${PEER}:nk_1`);
+
+  // 3. SILENT: tool_result (even an error) must not push — owner-reported
+  //    spam. Give the pipeline a beat, then assert no such push ever lands.
   await inject({
     type: "tool_result",
     payload: { is_error: true, name: "bash", tool_call_id: "tc_e1", error: "exit 1: boom" },
   });
-  const err = await pushWith("Tool bash failed");
-  expect(err, "tool error push missing").toBeDefined();
-  expect(err!["body"]).toContain("exit 1: boom");
-  expect(err!["tag"]).toBe(`peer:${PEER}:tc_e1`);
+  await new Promise((r) => setTimeout(r, 1500));
+  const s = await getMockState();
+  expect(
+    s.pushes.filter((p) => typeof p["body"] === "string" && (p["body"] as string).includes("Tool bash failed")),
+    "tool_result must stay silent",
+  ).toHaveLength(0);
 
-  // 3. ASKED-USER: select with title → title as body.
-  await inject({
-    type: "extension_ui_request",
-    payload: { method: "select", title: "Pick your model" },
-  });
-  const ask = await pushWith("Pick your model");
-  expect(ask, "ask push missing").toBeDefined();
-  expect(ask!["tag"]).toBe(`peer:${PEER}:extension_ui_request`);
-
-  // Tags differ between the three kinds.
-  const tags = new Set([done!["tag"], err!["tag"], ask!["tag"]]);
-  expect(tags.size).toBe(3);
+  // Tags differ between the two pushing kinds.
+  expect(done!["tag"]).not.toBe(ask!["tag"]);
 });

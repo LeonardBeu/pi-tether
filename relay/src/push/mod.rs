@@ -60,11 +60,22 @@ fn first_question_text(frame: &serde_json::Value) -> Option<String> {
 /// `confirm`, `input`, or `editor`; `notify` is a status update and stays
 /// silent). Per-tool-result and per-message pushes proved too noisy, so every
 /// other frame type — including unknown ones — stays silent.
+///
+/// The tag carries the frame's own id (`id` for questions, `in_reply_to` for
+/// turn-end) when present, so a replayed push replaces its twin in the
+/// notification tray instead of stacking a duplicate (I4).
 pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
     let decoded = B64.decode(ct).ok()?;
     // Undecodable base64 or non-JSON payload → silent.
     let frame: serde_json::Value = serde_json::from_slice(&decoded).unwrap_or_default();
     let ct_name = frame.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
+    let id = |key: &str| {
+        frame
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let suffix = id("id").or_else(|| id("in_reply_to")).unwrap_or(ct_name);
     let body = match ct_name {
         "extension_ui_request" => match frame.get("method").and_then(serde_json::Value::as_str) {
             Some("select") | Some("confirm") | Some("input") | Some("editor") => {
@@ -82,10 +93,29 @@ pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
         "agent_done" => "Turn complete".to_string(),
         _ => return None,
     };
+    // The sender rejects any plaintext over MAX_PUSH_PAYLOAD; a long question
+    // would lose its push entirely. Cut the body until the serialized payload
+    // fits, always at a UTF-8 char boundary so multi-byte characters never
+    // split (I1). Escaping only inflates, so cutting `over` raw bytes always
+    // removes at least that many serialized bytes — one pass converges.
+    let tag = format!("peer:{dest_peer}:{suffix}");
+    let mut body = body;
+    loop {
+        let json = serde_json::json!({"title": "Pi Tether", "body": body, "tag": tag}).to_string();
+        if json.len() <= sender::MAX_PUSH_PAYLOAD || body.is_empty() {
+            break;
+        }
+        let over = json.len() - sender::MAX_PUSH_PAYLOAD;
+        let mut end = body.len().saturating_sub(over);
+        while !body.is_char_boundary(end) {
+            end -= 1;
+        }
+        body.truncate(end);
+    }
     Some(PushPayload {
         title: "Pi Tether".into(),
         body,
-        tag: format!("peer:{dest_peer}:{ct_name}"),
+        tag,
     })
 }
 

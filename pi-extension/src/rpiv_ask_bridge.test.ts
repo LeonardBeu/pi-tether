@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRpivAskBridge } from "./rpiv_ask_bridge.js";
+import { FLOW_TTL_MS } from "./extension_ui_bridge.js";
 import type { ExtensionUiResponseWire, ServerMessage } from "./protocol/types.js";
 
 // ── Fake pi.events bus (same pattern as extension_ui_bridge.test.ts) ────────
@@ -393,7 +394,7 @@ describe("rpiv_ask_bridge", () => {
       vi.useFakeTimers();
       const { bus, sent, bridge } = setup();
       bus.emit(PROMPT, rpivPrompt());
-      vi.advanceTimersByTime(10 * 60 * 1000 + 1);
+      vi.advanceTimersByTime(FLOW_TTL_MS + 1);
 
       expect(bridge.pendingRequests()).toEqual([]);
       // Expiry notify keeps the app's modal open with a retry hint.
@@ -411,7 +412,7 @@ describe("rpiv_ask_bridge", () => {
       const { bus, sent } = setup();
       bus.emit(PROMPT, rpivPrompt());
       bus.emit(BLOCKED, { active: false, toolCallId: "tc_1" });
-      vi.advanceTimersByTime(10 * 60 * 1000 + 1);
+      vi.advanceTimersByTime(FLOW_TTL_MS + 1);
       expect(sent).toHaveLength(2); // prompt + dismiss, no expiry warning
     });
   });

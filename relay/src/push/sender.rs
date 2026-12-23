@@ -38,7 +38,7 @@ const JWT_TTL_SECS: u64 = 86_400;
 /// Largest plaintext a Web Push message can carry. A push service must accept
 /// a 4096-byte body (RFC 8291 §4). The aes128gcm header is 86 bytes, the GCM
 /// tag 16, and the padding delimiter 1 (RFC 8188 §2.1).
-const MAX_PUSH_PAYLOAD: usize = 4096 - 86 - 16 - 1;
+pub(crate) const MAX_PUSH_PAYLOAD: usize = 4096 - 86 - 16 - 1;
 
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
@@ -350,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn subscription_keys_accept_padded_and_unpadded_base64url() {
+    fn b64url_decode_accepts_padded_and_unpadded() {
         let value = [1u8, 2, 3, 4, 5, 6, 7, 8];
         assert_eq!(b64url_decode(&B64P.encode(value)).unwrap(), value);
         assert_eq!(b64url_decode(&B64NP.encode(value)).unwrap(), value);

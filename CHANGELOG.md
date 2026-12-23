@@ -9,6 +9,35 @@ For the canonical protocol specification, see [PROTOCOL.md](PROTOCOL.md).
 
 ---
 
+## [0.1.9] — pi-extension (npm `pi-tether`) — 2026-12-24
+
+### Added
+
+- Offline-owner web push (#38): when the destination peer is offline with a
+  stored subscription, the relay pushes exactly two kinds — turn end
+  (`agent_done`) and interactive questions (`extension_ui_request` with
+  `select`/`confirm`/`input`/`editor`). The tag carries the frame's own id so
+  a replayed push replaces its twin; long bodies truncate at a UTF-8 char
+  boundary to fit the 4096-byte push-service cap. PROTOCOL.md → “Offline
+  push + question replay on reconnect (#38)”. Ships with #39's TTL re-arm,
+  zero-subscription drop diagnostics, and PWA `restoreIfEnabled` self-heal.
+- rpiv questionnaire bridge (#38): `@juicesharp/rpiv-ask-user-question`
+  prompts register as pending flows, replay on `session_sync` and re-arm
+  their TTL like the UI/headless bridges (`rpiv_ask_bridge.ts`).
+
+### Changed
+
+- Pending ask_user flows re-arm their TTL on replay (#39, `846ff87`) —
+  expiry counts from the last replay; abandoned flows stay dropped.
+
+### Tests
+
+- e2e: push spec asserts the subscription lifecycle + question push trigger
+  with a frame-id tag; notify-kinds spec covers turn-end/question pushes and
+  tool-result silence (#38).
+
+---
+
 ## [0.1.0] - 2026-12-18
 
 First versioned release of Pi Tether. Versioning restarts here; all
