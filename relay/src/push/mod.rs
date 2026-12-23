@@ -40,15 +40,6 @@ impl PushPayload {
     }
 }
 
-const DEFAULT_BODY: &str = "New activity from your Pi";
-const MAX_BODY_CHARS: usize = 120;
-
-/// One-line body text: strip newlines, truncate to 120 chars.
-fn clean_text(text: &str) -> String {
-    let collapsed = text.replace(['\n', '\r'], " ");
-    collapsed.chars().take(MAX_BODY_CHARS).collect()
-}
-
 /// First non-empty question text from `questions[0]` (`question` or `prompt`).
 fn first_question_text(frame: &serde_json::Value) -> Option<String> {
     let q = frame.get("questions")?.get(0)?;
@@ -62,57 +53,18 @@ fn first_question_text(frame: &serde_json::Value) -> Option<String> {
 
 /// Pure decision: map a routed frame's inner JSON `ct` (base64 of JSON) to a
 /// push payload, or `None` when the frame type must not notify.
+///
+/// Notify policy (owner's choice, 2026-12-23): exactly two event kinds push —
+/// the turn ending (`agent_done`) and the agent asking a question
+/// (`extension_ui_request` with a `select`/`confirm` dialog). Per-tool-result
+/// and per-message pushes proved too noisy, so every other frame type —
+/// including unknown ones — stays silent.
 pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
     let decoded = B64.decode(ct).ok()?;
-    // Undecodable base64 → no payload; but valid base64 that isn't JSON (or
-    // has an unknown type) still notifies with the default body.
+    // Undecodable base64 or non-JSON payload → silent.
     let frame: serde_json::Value = serde_json::from_slice(&decoded).unwrap_or_default();
     let ct_name = frame.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
-    // Tag suffix: `ct` by default, but `agent_message`/`tool_result` use the
-    // frame's own id when present so distinct messages/tool failures stack.
-    let id = |key: &str| {
-        frame
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.is_empty())
-    };
-    let suffix = match ct_name {
-        "agent_message" => id("id").unwrap_or(ct_name),
-        "tool_result" => id("toolCallId").or_else(|| id("tool_call_id")).unwrap_or(ct_name),
-        _ => ct_name,
-    };
-    let tag = format!("peer:{dest_peer}:{suffix}");
     let body = match ct_name {
-        "agent_message" | "user_input" => {
-            let text = frame.get("text").and_then(serde_json::Value::as_str).unwrap_or("");
-            let cleaned = clean_text(text);
-            if cleaned.is_empty() {
-                DEFAULT_BODY.to_string()
-            } else if ct_name == "user_input" {
-                // Truncate the "You: " line as a whole.
-                let full = format!("You: {cleaned}");
-                full.chars().take(MAX_BODY_CHARS).collect()
-            } else {
-                cleaned
-            }
-        }
-        "tool_result" => {
-            let name = id("name").unwrap_or("tool");
-            if frame.get("is_error").and_then(serde_json::Value::as_bool) == Some(true) {
-                let detail = ["error", "message"]
-                    .iter()
-                    .filter_map(|k| frame.get(*k).and_then(serde_json::Value::as_str))
-                    .map(str::trim)
-                    .find(|s| !s.is_empty())
-                    .map(|s| s.chars().take(80).collect::<String>());
-                match detail {
-                    Some(d) => format!("Tool {name} failed: {d}"),
-                    None => format!("Tool {name} failed"),
-                }
-            } else {
-                format!("Tool {name} finished")
-            }
-        }
         "extension_ui_request" => match frame.get("method").and_then(serde_json::Value::as_str) {
             Some("select") | Some("confirm") => {
                 let fallback = first_question_text(&frame);
@@ -124,16 +76,15 @@ pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
                     .unwrap_or("Pi is asking you something")
                     .to_string()
             }
-            _ => DEFAULT_BODY.to_string(),
+            _ => return None,
         },
         "agent_done" => "Turn complete".to_string(),
-        "thinking_chunk" | "agent_chunk" | "tool_request" => return None,
-        _ => DEFAULT_BODY.to_string(),
+        _ => return None,
     };
     Some(PushPayload {
         title: "Pi Tether".into(),
         body,
-        tag,
+        tag: format!("peer:{dest_peer}:{ct_name}"),
     })
 }
 
@@ -226,51 +177,19 @@ mod tests {
         assert_eq!(p.tag, "peer:p1:agent_done");
     }
 
+    /// Per-tool pushes were owner-reported spam: every tool_result is silent,
+    /// successes and failures alike.
     #[test]
-    fn tool_result_error_body_and_tag() {
-        let p = notify(serde_json::json!({
-            "type": "tool_result",
-            "tool_call_id": "tc_9",
-            "is_error": true,
-            "name": "bash",
-            "error": "exit 1: boom",
-        }));
-        assert!(p.body.contains("Tool bash failed"));
-        assert!(p.body.contains("exit 1: boom"));
-        assert_eq!(p.tag, "peer:p1:tc_9");
-    }
-
-    #[test]
-    fn tool_result_error_detail_truncated_to_80() {
-        let long = "x".repeat(200);
-        let p = notify(serde_json::json!({
-            "type": "tool_result",
-            "toolCallId": "tc_1",
-            "is_error": true,
-            "message": long,
-        }));
-        assert!(p.body.contains("Tool tool failed"), "got {}", p.body);
-        assert!(p.body.contains(&"x".repeat(80)));
-        assert!(!p.body.contains(&"x".repeat(81)), "detail not truncated");
-    }
-
-    #[test]
-    fn tool_result_ok_keeps_finished() {
-        let p = notify(serde_json::json!({
-            "type": "tool_result",
-            "tool_call_id": "tc_2",
-            "name": "read",
-            "result": "file contents",
-        }));
-        assert_eq!(p.body, "Tool read finished");
-        assert_eq!(p.tag, "peer:p1:tc_2");
-    }
-
-    #[test]
-    fn tool_result_no_name_falls_back_to_tool() {
-        let p = notify(serde_json::json!({"type": "tool_result", "is_error": true}));
-        assert_eq!(p.body, "Tool tool failed");
-        assert_eq!(p.tag, "peer:p1:tool_result");
+    fn tool_results_are_silent() {
+        for frame in [
+            serde_json::json!({"type": "tool_result", "tool_call_id": "tc_1", "name": "bash", "result": "ok"}),
+            serde_json::json!({"type": "tool_result", "tool_call_id": "tc_2", "is_error": true, "name": "bash", "error": "exit 1: boom"}),
+            serde_json::json!({"type": "tool_result", "toolCallId": "tc_3", "is_error": true, "message": "x".repeat(200)}),
+            serde_json::json!({"type": "tool_result", "is_error": true}),
+        ] {
+            let ct = B64.encode(serde_json::to_vec(&frame).unwrap());
+            assert!(should_notify("p1", &ct).is_none(), "{frame} must not notify");
+        }
     }
 
     #[test]
@@ -296,23 +215,28 @@ mod tests {
             "method": "select",
         }));
         assert_eq!(none.body, "Pi is asking you something");
+
+        // A ui method that is not a question stays silent.
+        let ct = B64.encode(serde_json::to_vec(&serde_json::json!({
+            "type": "extension_ui_request",
+            "method": "toast",
+        })).unwrap());
+        assert!(should_notify("p1", &ct).is_none());
     }
 
+    /// Assistant text and echoed user input no longer push either — the
+    /// turn-end notification is the only signal for finished work.
     #[test]
-    fn agent_message_text_and_tag_id() {
-        let plain = notify(serde_json::json!({"type": "agent_message", "text": "hello"}));
-        assert_eq!(plain.body, "hello");
-        assert_eq!(plain.tag, "peer:p1:agent_message");
-
-        let with_id = notify(serde_json::json!({
-            "type": "agent_message",
-            "id": "msg_7",
-            "text": "hi",
-        }));
-        assert_eq!(with_id.tag, "peer:p1:msg_7");
-
-        let empty = notify(serde_json::json!({"type": "agent_message", "text": ""}));
-        assert_eq!(empty.body, DEFAULT_BODY);
+    fn agent_messages_and_user_input_are_silent() {
+        for frame in [
+            serde_json::json!({"type": "agent_message", "id": "msg_7", "text": "hi"}),
+            serde_json::json!({"type": "agent_message", "text": "hello"}),
+            serde_json::json!({"type": "agent_message", "text": ""}),
+            serde_json::json!({"type": "user_input", "text": "do the thing"}),
+        ] {
+            let ct = B64.encode(serde_json::to_vec(&frame).unwrap());
+            assert!(should_notify("p1", &ct).is_none(), "{frame} must not notify");
+        }
     }
 
     #[test]
@@ -323,11 +247,18 @@ mod tests {
         }
     }
 
+    /// Unknown frame types and malformed payloads stay silent (the old
+    /// policy pushed them with the default body).
     #[test]
-    fn unknown_type_uses_default_body_and_ct_tag() {
-        let p = notify(serde_json::json!({"type": "brand_new_thing"}));
-        assert_eq!(p.body, DEFAULT_BODY);
-        assert_eq!(p.tag, "peer:p1:brand_new_thing");
+    fn unknown_and_malformed_are_silent() {
+        let ct = B64.encode(
+            serde_json::to_vec(&serde_json::json!({"type": "brand_new_thing"})).unwrap(),
+        );
+        assert!(should_notify("p1", &ct).is_none());
+
+        // Valid base64 that is not JSON at all.
+        let ct = B64.encode(b"not json at all");
+        assert!(should_notify("p1", &ct).is_none());
     }
 
     /// Zero-subscription path: `spawn_notify` must drop the frame without
