@@ -91,6 +91,40 @@ legacy tags were wiped.
 
 ---
 
+## [0.5.1] — relay — 2026-12-23
+
+### Fixed
+
+- Apple Web Push: VAPID JWT carries aud/exp in claims (not header) plus a
+  `sub` contact (env `PITETHER_VAPID_SUB`), fixing the 403 BadJwtToken
+  rejection from `web.push.apple.com` (#33, `d9f3ca6`).
+- Push services answering 404/410 now delete the dead subscription row
+  instead of only logging a warning (shared cleanup helper) (#33, `d9f3ca6`).
+
+---
+
+## [0.1.4+4] — app — 2026-12-23
+
+### Fixed
+
+- iOS push: stale relay row deregistered before clearing the local endpoint
+  flag when the subscription is gone (#33, `d9f3ca6`).
+- Settings push tile surfaces `lastError` (denied/unsupported keep their own
+  hints) (#33, `d9f3ca6`).
+
+### Changed
+
+- Shared `SheetScaffold` widget for bottom-sheet chrome — six sheets migrated
+  from hand-rolled drag handle + title row + divider + inset wrapper (#32,
+  `8358dba`).
+
+### Tests
+
+- Rooms-stream test de-flaked — await the emit instead of sleeping (#32,
+  `81b0df8`).
+
+---
+
 ## [Unreleased] — PC mesh foundation
 
 This release consolidates the work that turned Remote Pi from "phone controls
