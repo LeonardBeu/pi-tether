@@ -55,9 +55,7 @@ import type { MeshTopologySnapshot } from "./mesh/siblings.js";
 import type {
   ClientMessage,
   ServerMessage,
-  SessionHistoryEvent,
   ThinkingLevel,
-  WireImage,
   QueuedMessageItem,
 } from "./protocol/types.js";
 import { RelayClient, RoomAlreadyOpenError } from "./transport/relay_client.js";
@@ -85,25 +83,21 @@ import {
   _clearQueuedItems,
   _maybeDrainQueuedItem,
   _resetQueuedItems,
-  _sendQueuedState,
   _trackPendingSteer,
   _upsertQueuedItem,
   getMessageBuffer,
   hasQueuedItems,
   initQueueState,
   resetLastConsumedSteer,
-  resetMessageBuffer,
   resetSteerState,
   type BufferMsg,
 } from "./queue_state.js";
-import { _getSyncLimit, _persistModelDefault } from "./session_settings.js";
+import { _persistModelDefault } from "./session_settings.js";
 import {
   _activePeers,
   _anyPeerActive,
   _broadcastToActive,
   _detachPeerChannel,
-  _getPeerShort,
-  _getSessionPeerCount,
   _inspectPeerRecord,
   _installAutoListener,
   _revokeActiveOwnerRuntime,
@@ -114,6 +108,38 @@ import {
   initPeerLifecycle,
   type InspectedPeerRecord,
 } from "./peer_lifecycle.js";
+import {
+  _shortidCompletions,
+  _cmdSetRelay,
+  _cmdConfig,
+  _cmdStatus,
+  _cmdPeers,
+  _cmdSetup,
+  _cmdList,
+  _cmdCreate,
+  _cmdRemove,
+  _cmdDaemonsList,
+  _cmdDaemonStatus,
+  _cmdDaemonStart,
+  _cmdDaemonStop,
+  _cmdDaemonRestart,
+  _cmdDaemonSend,
+  _cmdCron,
+  _cmdInstall,
+  _cmdUninstall,
+  initCommands,
+} from "./commands.js";
+import { _liveCtx, _ctxUi, _safeNotify, _refreshFooter, initUiFooter } from "./ui_footer.js";
+import {
+  _handleSessionSync,
+  _resetSessionForNew,
+  _enrichToolArgs,
+  _stringifyToolResult,
+  _stringifyContent,
+  initSessionReplay,
+} from "./session_replay.js";
+// Test hooks live in the extracted modules but must stay importable here.
+export { _mapAgentMessagesToEvents } from "./session_replay.js";
 // Test hooks live in the extracted modules but must stay importable here.
 export { _onPeerDisconnect } from "./peer_lifecycle.js";
 
@@ -142,11 +168,8 @@ import {
   skillsDir,
 } from "./session/global_config.js";
 import { acquireCwdLock, type AcquiredLock } from "./session/cwd_lock.js";
-import { addDaemon, listDaemons, removeDaemon } from "./daemon/registry.js";
-import { callSupervisor, supervisorOnline, SupervisorOfflineError } from "./daemon/client.js";
-import type { ControlRequest, DaemonInfo } from "./daemon/control_protocol.js";
 import { EXIT_DAEMON_FRESH_SESSION } from "./daemon/rpc_child.js";
-import { installService, uninstallService, linkCliBinaries, unlinkCliBinaries, LAUNCHD_LABEL, SYSTEMD_UNIT, WINDOWS_TASK_NAME } from "./daemon/install.js";
+import { installService, unlinkCliBinaries, LAUNCHD_LABEL, SYSTEMD_UNIT, WINDOWS_TASK_NAME } from "./daemon/install.js";
 import {
   defaultAgentName,
   effectiveAutoStartRelay,
@@ -155,10 +178,9 @@ import {
   saveLocalConfig,
 } from "./session/local_config.js";
 import { runSetupWizard, type WizardUI } from "./session/setup_wizard.js";
-import { updateFooter, type FooterState } from "./ui/footer.js";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mkdirSync, copyFileSync, existsSync, unlinkSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
+import { mkdirSync, copyFileSync, existsSync, unlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { spawnSync } from "node:child_process";
 import { hostname, tmpdir } from "node:os";
@@ -244,6 +266,27 @@ initPeerLifecycle({
   refreshPairingsCache: _refreshPairingsCache,
   getSelfRevoke: () => _selfRevoke,
   getSelfRevokeEpoch: () => _selfRevokeEpoch,
+});
+initCommands({
+  getState: () => _state,
+  getRelayUrl: () => _relayUrl,
+  getMeshNode: () => _meshNode,
+  hasGlobalPairings: () => _hasGlobalPairings,
+});
+initUiFooter({
+  getSessionName: () => _sessionName,
+  getState: () => _state,
+  hasGlobalPairings: () => _hasGlobalPairings,
+  getMeshNode: () => _meshNode,
+  getLastCtx: () => _lastCtx,
+  getLastEventCtx: () => _lastEventCtx,
+});
+initSessionReplay({
+  getSessionStartedAt: () => _sessionStartedAt,
+  setSessionStartedAt: (ts) => { _sessionStartedAt = ts; },
+  getLastCtx: () => _lastCtx,
+  getExtensionUiBridge: () => _extensionUiBridge,
+  getHeadlessAskBridge: () => _headlessAskBridge,
 });
 
 
@@ -357,85 +400,6 @@ function _attachBridgeIfReady(): void {
   void _meshNode
     .attachBridge({ relay: _relay, relayUrl: _relayUrl, keypair: _cachedEd25519 })
     .catch(() => { /* best-effort — UDS mesh works regardless */ });
-}
-
-/**
- * Prefer an explicit ctx, then the always-fresh session_start ctx, then the
- * last command ctx. Relay/async paths must not rely on `_lastCtx` alone —
- * the SDK marks captured command ctxs stale after session replacement.
- * @see https://github.com/jacobaraujo7/pi_tether/issues/55
- */
-function _liveCtx(
-  preferred?: { ui?: unknown } | null,
-): { ui?: unknown } | null {
-  return preferred ?? _lastEventCtx ?? _lastCtx ?? null;
-}
-
-/**
- * Read `ctx.ui` without letting a stale-ctx getter become an uncaughtException.
- * Optional chaining does NOT protect against a throwing getter.
- */
-function _ctxUi(preferred?: { ui?: unknown } | null): {
-  setStatus?: (k: string, v: string | undefined) => void;
-  setTitle?: (t: string) => void;
-  notify?: (message: string, level?: string) => void;
-} | null {
-  const target = _liveCtx(preferred);
-  if (!target) return null;
-  try {
-    return (target.ui as {
-      setStatus?: (k: string, v: string | undefined) => void;
-      setTitle?: (t: string) => void;
-      notify?: (message: string, level?: string) => void;
-    } | null | undefined) ?? null;
-  } catch {
-    // Stale after newSession/fork/switchSession/reload — caller no-ops.
-    return null;
-  }
-}
-
-/** Best-effort TUI notify; never throws (relay reconnect must not crash pi). */
-function _safeNotify(message: string, level: "info" | "warning" | "error" = "info"): void {
-  try {
-    const ui = _ctxUi();
-    if (ui && typeof ui.notify === "function") ui.notify(message, level);
-  } catch {
-    /* never let notify take down the process */
-  }
-}
-
-/** Refreshes the Pi TUI footer slots from current module state. Safe no-op when ctx lacks ui. */
-function _refreshFooter(ctx?: { ui?: { setStatus?: unknown; setTitle?: unknown } } | null): void {
-  // Prefer live session_start ctx over capturable-stale command ctx (issue #55).
-  let ui: {
-    setStatus?: (k: string, v: string | undefined) => void;
-    setTitle?: (t: string) => void;
-  } | null;
-  try {
-    ui = _ctxUi(ctx);
-  } catch {
-    return;
-  }
-  if (!ui || typeof ui.setStatus !== "function" || typeof ui.setTitle !== "function") return;
-  try {
-    const state: FooterState = {
-      session: _sessionName ?? undefined,
-      peerCount: _getSessionPeerCount(),
-      relayOn: _state !== "idle",
-      // `devicePaired` now reflects "any owner currently attached" — picks one
-      // shortid representatively (multi-owner UX detail surfaces in the
-      // `/pi-tether status` line, not the footer slot).
-      devicePaired: _anyPeerActive() ? _getPeerShort() : undefined,
-      hasPairings: _hasGlobalPairings,
-      agentName: _meshNode?.name(),
-    };
-    updateFooter(
-      { ui: { setStatus: ui.setStatus.bind(ui), setTitle: ui.setTitle.bind(ui) } },
-      state,
-    );
-  } catch {
-    // setStatus/setTitle can also throw if the runner went stale mid-call.
-  }
 }
 
 // Epoch ms when the state machine entered 'started' (last /pi-tether start).
@@ -1620,71 +1584,6 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
 
 export default extension;
 
-// ── Command implementations ───────────────────────────────────────────────────
-
-/**
- * `/pi-tether status` — full state snapshot. Two lines: local mesh + relay.
- *
- * Always callable; safe when nothing is up (renders the off variants).
- * Reuses the same icons as the footer so terminal + status output stay
- * visually consistent.
- */
-function _cmdStatus(ctx: Pick<ExtensionContext, "ui">): void {
-  const relayUrl = _relayUrl ?? resolveRelayUrl().url;
-
-  // Mesh line
-  let meshLine: string;
-  if (_meshNode) {
-    const name = _meshNode.name();
-    meshLine = `🟢 Local mesh: connected as "${name}" (${_getSessionPeerCount()} peer${_getSessionPeerCount() === 1 ? "" : "s"})`;
-  } else {
-    meshLine = "⚪ Local mesh: not connected";
-  }
-
-  // Relay line — paired state is derived from _activePeers.size now.
-  let relayLine: string;
-  if (_state === "idle") {
-    relayLine = `⚪ Relay: off (${relayUrl}) — run /pi-tether to start`;
-  } else if (_activePeers.size > 0) {
-    const count = _activePeers.size;
-    const shortids = [..._activePeers.keys()].map((peerId) => peerId.slice(0, 8)).join(", ");
-    relayLine = `🟢 Relay: ${count} owner${count === 1 ? "" : "s"} online (${shortids}) (${relayUrl})`;
-  } else {
-    relayLine = _hasGlobalPairings
-      ? `🟢 Relay: on, waiting for an app to connect (${relayUrl})`
-      : `🟡 Relay: on, waiting for first pairing (${relayUrl})`;
-  }
-
-  ctx.ui.notify(`[pi-tether]\n  ${meshLine}\n  ${relayLine}`, "info");
-}
-
-/**
- * Plan/25 Wave D: `/pi-tether peers`.
- *
- * Queries the local broker for the aggregated peer inventory (`list_peers`
- * returns locals + cross-PC entries prefixed with `<pc_label>:`). Formats
- * the result grouped by source so users can see at a glance who's on
- * their machine vs. on a paired sibling Pi.
- */
-async function _cmdPeers(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
-  if (!_meshNode) {
-    ctx.ui.notify("[pi-tether] Not on the local mesh. Run /pi-tether to join.", "warning");
-    return;
-  }
-  let peers: string[];
-  try {
-    const reply = await _meshNode.request("broker", { type: "list_peers" }, 2000);
-    peers = (reply.body as { peers?: string[] } | null)?.peers ?? [];
-  } catch (err) {
-    ctx.ui.notify(`[pi-tether] peers list failed: ${String(err)}`, "error");
-    return;
-  }
-  // Exclude self from the printed list — `list_peers` returns every peer
-  // registered with the broker including the caller, which is noise here.
-  const selfName = _meshNode.name();
-  ctx.ui.notify(`[pi-tether] peers:\n${formatPeerInventory(peers, selfName)}`, "info");
-}
-
 /**
  * Root handler for `/pi-tether`. On first run (no local config) drops into
  * the wizard; on subsequent runs auto-joins the local mesh + starts the
@@ -1818,34 +1717,6 @@ async function _cmdRootInner(
   if (effectiveAutoStartRelay(config) && _state === "idle") await _cmdStart(ctx);
   if (!_isCurrentRootLifecycle(rootLifecycleGeneration) || !_meshNode) return;
   _cmdStatus(ctx);
-}
-
-/**
- * `/pi-tether setup` — re-run the wizard. Defaults pre-fill from the
- * existing config so it doubles as an "edit" flow.
- */
-async function _cmdSetup(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<void> {
-  const cwd = "cwd" in ctx ? (ctx as ExtensionCommandContext).cwd : process.cwd();
-  const ui = ctx.ui as unknown as WizardUI;
-  if (typeof ui.select !== "function") {
-    ctx.ui.notify("[pi-tether] Setup requires an interactive UI.", "warning");
-    return;
-  }
-  const current = loadLocalConfig(cwd);
-  const baseDefault = defaultAgentName(cwd);
-  const newConfig = await runSetupWizard(ui, {
-    agent_name: current.agent_name ?? baseDefault,
-    use_relay: effectiveAutoStartRelay(current),
-  });
-  if (!newConfig) {
-    ctx.ui.notify("[pi-tether] Setup cancelled.", "info");
-    return;
-  }
-  saveLocalConfig(cwd, newConfig);
-  ctx.ui.notify(
-    "[pi-tether] Config updated. Run /pi-tether to apply now.",
-    "info",
-  );
 }
 
 async function _cmdStart(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<void> {
@@ -2254,23 +2125,6 @@ async function _cmdStop(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
   _refreshFooter(ctx);
 }
 
-async function _cmdList(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
-  const peers = await listPeers();
-  if (peers.length === 0) { ctx.ui.notify("[pi-tether] No paired devices.", "info"); return; }
-  // Multi-channel (W2D): each peer is either `online` (channel attached
-  // right now) or `offline` (in peers.json but not connected). Replaces
-  // the singleton " (active)" marker that only ever marked one peer.
-  const lines = peers.flatMap((record) => {
-    const inspected = _inspectPeerRecord(record);
-    if (!inspected) return [];
-    const tag = inspected.runtimeKey !== null && _activePeers.has(inspected.runtimeKey)
-      ? " 🟢 online"
-      : " ⚪ offline";
-    return `• ${inspected.rawHandle.slice(0, 8)} — ${inspected.record.name}${tag}`;
-  }).join("\n");
-  ctx.ui.notify(`[pi-tether] Paired devices:\n${lines}`, "info");
-}
-
 async function _cmdRevoke(arg: string, ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<void> {
   const shortid = arg.trim();
   if (!shortid) {
@@ -2347,76 +2201,6 @@ async function _cmdRevoke(arg: string, ctx: Pick<ExtensionContext, "ui" | "cwd">
   );
 }
 
-async function _shortidCompletions(
-  prefix: string,
-  valuePrefix = "",
-): Promise<Array<{ value: string; label: string }>> {
-  const peers = (await listPeers())
-    .map(_inspectPeerRecord)
-    .filter((peer): peer is InspectedPeerRecord => peer !== null);
-  return peers
-    .map((peer) => ({
-      shortid: peer.rawHandle.slice(0, 8),
-      name: peer.record.name,
-    }))
-    .filter((entry) => entry.shortid.startsWith(prefix))
-    .map((entry) => ({
-      value: `${valuePrefix}${entry.shortid}`,
-      label: `${entry.shortid} (${entry.name})`,
-    }));
-}
-
-function _cmdSetRelay(arg: string, ctx: Pick<ExtensionContext, "ui">): void {
-  const raw = arg.trim();
-  if (!raw) {
-    ctx.ui.notify(
-      "[pi-tether] Usage: /pi-tether set-relay <http:// or https:// url>",
-      "warning",
-    );
-    return;
-  }
-  if (isWebSocketScheme(raw)) {
-    ctx.ui.notify(
-      `[pi-tether] Use http:// or https://. The extension converts to WebSocket automatically.`,
-      "error",
-    );
-    return;
-  }
-  if (!isValidRelayUrl(raw)) {
-    ctx.ui.notify(
-      `[pi-tether] Invalid URL: ${raw}. Must start with http:// or https://`,
-      "error",
-    );
-    return;
-  }
-  saveConfig({ relay: raw });
-  ctx.ui.notify(
-    `[pi-tether] Relay set to ${raw}. Run /pi-tether relay stop then /pi-tether relay start to apply.`,
-    "info",
-  );
-}
-
-/**
- * `/pi-tether config` — print the effective relay URL and where it came from.
- *
- * Documented in the README ("Verify the active URL and its source") and in
- * CLAUDE.md, but like the `relay` family (issue #119) it had no handler and
- * fell through to the status panel, which shows the URL but not the source —
- * so `env` vs `config` vs `default` was unverifiable without a restart.
- */
-function _cmdConfig(ctx: Pick<ExtensionContext, "ui">): void {
-  const { url, source } = resolveRelayUrl();
-  const origin = source === "env"
-    ? "PI_TETHER_RELAY environment variable"
-    : source === "config"
-      ? "~/.pi/remote/config.json (set via /pi-tether set-relay)"
-      : "built-in default";
-  const live = _relayUrl && _relayUrl !== url
-    ? `\n  ⚠ Live connection still on ${_relayUrl} — run /pi-tether relay stop then /pi-tether relay start to apply.`
-    : "";
-  ctx.ui.notify(`[pi-tether]\n  Relay URL: ${url}\n  Source: ${source} — ${origin}${live}`, "info");
-}
-
 /**
  * `/pi-tether relay [start|stop|status|url <url>]` — issue #119.
  *
@@ -2476,545 +2260,6 @@ async function _cmdRelay(arg: string, ctx: ExtensionContext): Promise<void> {
         "warning",
       );
       return;
-  }
-}
-
-// ── Daemon registry commands (plan/26 Wave 1) ─────────────────────────────────
-
-/**
- * `/pi-tether create [<cwd>] [--name <name>]`
- *
- * Promotes a folder to a daemon entry in `~/.pi/remote/daemons.json`. The
- * cwd is **always normalized to an absolute realpath** before storage —
- * `~/Movies`, `./Movies`, `../foo/Movies` all collapse to a single
- * canonical entry. Relative paths resolve against the Pi process's
- * current working directory, not the slash-command's `ctx.cwd`.
- *
- * Side effects on the cwd's local config (`<cwd>/.pi/pi-tether/config.json`):
- *   - If the config doesn't exist: created with `auto_start_relay=true`
- *     (mandatory for daemons) and `agent_name` from `--name` if provided.
- *   - If the config already exists: left untouched. Re-running `create`
- *     on an existing daemon is idempotent at this layer; the registry
- *     itself rejects duplicate cwds.
- */
-async function _cmdCreate(arg: string, ctx: Pick<ExtensionContext, "ui">): Promise<void> {
-  // Parse `[cwd] [--name "value with spaces" | --name word]` in any order.
-  // The first non-flag token is the cwd; the rest of the line after
-  // `--name` (quoted or unquoted) is the display name.
-  const nameMatch = arg.match(/--name\s+"([^"]+)"|--name\s+(\S+)/);
-  const name = nameMatch ? (nameMatch[1] ?? nameMatch[2]) : undefined;
-  const cwdRaw = arg.replace(/--name\s+"[^"]+"|--name\s+\S+/, "").trim();
-  if (!cwdRaw) {
-    ctx.ui.notify(
-      "[pi-tether] Usage: /pi-tether create <absolute-or-relative-cwd> [--name \"Display name\"]",
-      "warning",
-    );
-    return;
-  }
-
-  let result: { id: string; cwd: string; name: string };
-  try {
-    result = addDaemon(cwdRaw, name);
-  } catch (err) {
-    ctx.ui.notify(`[pi-tether] create failed: ${String(err)}`, "error");
-    return;
-  }
-
-  // No local `.pi/pi-tether/config.json` is written anymore — the name lives
-  // in the registry and the supervisor injects the full config (agent_name,
-  // auto_start_relay true) via PI_TETHER_DIRECT_CONFIG when it spawns the
-  // daemon. The cwd needs no init folder.
-
-  ctx.ui.notify(
-    `[pi-tether] Daemon registered: id=${result.id} name="${result.name}" cwd=${result.cwd}`,
-    "info",
-  );
-
-  // Auto-start: register alone used to leave the daemon idle until the next
-  // supervisor restart (the reported bug — `create` didn't run anything). Ask
-  // the supervisor to spawn THIS daemon now; it reads the name from the
-  // registry and injects the config via env. When the supervisor is offline we
-  // keep the
-  // registration and tell the user it'll boot on the next supervisor start.
-  try {
-    await callSupervisor({ op: "start", id: result.id });
-    ctx.ui.notify(`[pi-tether] Daemon started: id=${result.id}`, "info");
-  } catch (err) {
-    if (err instanceof SupervisorOfflineError) {
-      ctx.ui.notify(
-        `[pi-tether] Registered, but the supervisor is offline — not running yet. ` +
-        `Run \`pi-tether install\` (or start \`pi-supervisord\`); it auto-starts on the next supervisor boot.`,
-        "warning",
-      );
-      return;
-    }
-    ctx.ui.notify(`[pi-tether] Registered, but auto-start failed: ${String(err)}`, "error");
-  }
-}
-
-/**
- * `/pi-tether remove <id>`
- *
- * Unregisters a daemon by its 8-hex-char id (the same id printed by
- * `/pi-tether create` and `/pi-tether daemons`). The cwd's local config
- * stays on disk — re-creating later with the same cwd is a no-op
- * because the existing config wins.
- */
-async function _cmdRemove(arg: string, ctx: Pick<ExtensionContext, "ui">): Promise<void> {
-  const id = arg.trim();
-  if (!id) {
-    ctx.ui.notify(
-      "[pi-tether] Usage: /pi-tether remove <id>. Run /pi-tether daemons to see ids.",
-      "warning",
-    );
-    return;
-  }
-
-  // Prefer the supervisor's `unregister`: it STOPS the running child (SIGTERM →
-  // SIGKILL) BEFORE deleting the registry entry. Removing only the registry
-  // (the old behaviour) left an orphaned `pi --mode rpc` process running with
-  // nothing left to manage it — the reported bug. Fall back to a registry-only
-  // removal when the supervisor is offline (no managed process to stop anyway).
-  try {
-    const data = await callSupervisor({ op: "unregister", id });
-    if (!data.removed) {
-      const known = listDaemons().map((d) => d.id).join(", ") || "(none)";
-      ctx.ui.notify(`[pi-tether] No daemon with id "${id}". Known ids: ${known}`, "warning");
-      return;
-    }
-    ctx.ui.notify(
-      `[pi-tether] Daemon removed + process stopped: id=${id} cwd=${data.cwd}. ` +
-      `Local config at ${data.cwd}/.pi/pi-tether/config.json was kept.`,
-      "info",
-    );
-    return;
-  } catch (err) {
-    if (!(err instanceof SupervisorOfflineError)) {
-      ctx.ui.notify(`[pi-tether] remove failed: ${String(err)}`, "error");
-      return;
-    }
-    // Supervisor offline — fall through to registry-only removal below.
-  }
-
-  let result: { removed: boolean; cwd?: string };
-  try {
-    result = removeDaemon(id);
-  } catch (err) {
-    ctx.ui.notify(`[pi-tether] remove failed: ${String(err)}`, "error");
-    return;
-  }
-
-  if (!result.removed) {
-    const known = listDaemons().map((d) => d.id).join(", ") || "(none)";
-    ctx.ui.notify(`[pi-tether] No daemon with id "${id}". Known ids: ${known}`, "warning");
-    return;
-  }
-
-  ctx.ui.notify(
-    `[pi-tether] Daemon removed from registry: id=${id} cwd=${result.cwd}. ` +
-    `Supervisor was offline, so any running process was NOT stopped. Local config kept.`,
-    "warning",
-  );
-}
-
-// ── Fleet-ops commands (plan/26 W2) — talk to the supervisor over UDS ─────────
-//
-// Every command here is a thin wrapper around `callSupervisor(...)`. When
-// the supervisor isn't running we fall back to a friendly hint instead of
-// the raw error, so the user can't get stuck on "what's wrong?".
-
-function _notifyOffline(ctx: Pick<ExtensionContext, "ui">, err: SupervisorOfflineError): void {
-  ctx.ui.notify(`[pi-tether] ${err.message}`, "warning");
-}
-
-function _formatDaemonTable(daemons: DaemonInfo[]): string {
-  if (daemons.length === 0) return "(no daemons registered)";
-  const rows = daemons.map((d) => {
-    const uptime = d.uptime_s !== undefined ? `${d.uptime_s}s` : "—";
-    const pid = d.pid !== undefined ? String(d.pid) : "—";
-    const restarts = d.restart_count ?? 0;
-    return `  ${d.id}  ${d.state.padEnd(8)}  pid=${pid}  up=${uptime}  restarts=${restarts}  ${d.name}  ${d.cwd}`;
-  });
-  return rows.join("\n");
-}
-
-/**
- * `/pi-tether daemons` — registry + runtime state in one view. When the
- * supervisor is offline we still show registry-only output (state =
- * "stopped" everywhere), so the user can see what's configured even
- * before `install`.
- */
-async function _cmdDaemonsList(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
-  if (!(await supervisorOnline())) {
-    const registry = listDaemons();
-    if (registry.length === 0) {
-      ctx.ui.notify("[pi-tether] No daemons registered. Run /pi-tether create <cwd>.", "info");
-      return;
-    }
-    const rows = registry.map((d) => {
-      const cfg = loadLocalConfig(d.cwd);
-      const name = cfg.agent_name ?? defaultAgentName(d.cwd);
-      return `  ${d.id}  ${name}  ${d.cwd}  (supervisor offline)`;
-    }).join("\n");
-    ctx.ui.notify(`[pi-tether] Daemons (registry only — run install to bring supervisor up):\n${rows}`, "info");
-    return;
-  }
-  try {
-    const data = await callSupervisor({ op: "list" });
-    ctx.ui.notify(`[pi-tether] Daemons:\n${_formatDaemonTable(data.daemons)}`, "info");
-  } catch (err) {
-    if (err instanceof SupervisorOfflineError) { _notifyOffline(ctx, err); return; }
-    ctx.ui.notify(`[pi-tether] daemons failed: ${String(err)}`, "error");
-  }
-}
-
-async function _cmdDaemonStatus(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
-  try {
-    const data = await callSupervisor({ op: "status" });
-    ctx.ui.notify(`[pi-tether] Fleet status:\n${_formatDaemonTable(data.daemons)}`, "info");
-  } catch (err) {
-    if (err instanceof SupervisorOfflineError) { _notifyOffline(ctx, err); return; }
-    ctx.ui.notify(`[pi-tether] status failed: ${String(err)}`, "error");
-  }
-}
-
-async function _cmdDaemonStart(ctx: Pick<ExtensionContext, "ui">, id?: string): Promise<void> {
-  try {
-    if (id) {
-      const data = await callSupervisor({ op: "start", id });
-      ctx.ui.notify(
-        data.started
-          ? `[pi-tether] Started daemon ${id} (${data.state}).`
-          : `[pi-tether] Daemon ${id} already ${data.state}.`,
-        "info",
-      );
-      return;
-    }
-    const data = await callSupervisor({ op: "start_all" });
-    ctx.ui.notify(
-      `[pi-tether] Started ${data.started.length} daemon(s), ` +
-      `${data.already_running.length} already running.`,
-      "info",
-    );
-  } catch (err) {
-    if (err instanceof SupervisorOfflineError) { _notifyOffline(ctx, err); return; }
-    ctx.ui.notify(`[pi-tether] start failed: ${String(err)}`, "error");
-  }
-}
-
-async function _cmdDaemonStop(ctx: Pick<ExtensionContext, "ui">, id?: string): Promise<void> {
-  try {
-    if (id) {
-      const data = await callSupervisor({ op: "stop", id });
-      ctx.ui.notify(
-        data.stopped
-          ? `[pi-tether] Stopped daemon ${id}.`
-          : `[pi-tether] Daemon ${id} already ${data.state}.`,
-        "info",
-      );
-      return;
-    }
-    const data = await callSupervisor({ op: "stop_all" });
-    ctx.ui.notify(
-      `[pi-tether] Stopped ${data.stopped.length} daemon(s), ` +
-      `${data.already_stopped.length} already stopped.`,
-      "info",
-    );
-  } catch (err) {
-    if (err instanceof SupervisorOfflineError) { _notifyOffline(ctx, err); return; }
-    ctx.ui.notify(`[pi-tether] stop failed: ${String(err)}`, "error");
-  }
-}
-
-async function _cmdDaemonRestart(ctx: Pick<ExtensionContext, "ui">, id?: string): Promise<void> {
-  try {
-    if (id) {
-      const data = await callSupervisor({ op: "restart", id });
-      ctx.ui.notify(`[pi-tether] Restarted daemon ${id} (${data.state}).`, "info");
-      return;
-    }
-    const data = await callSupervisor({ op: "restart_all" });
-    ctx.ui.notify(`[pi-tether] Restarted ${data.restarted.length} daemon(s).`, "info");
-  } catch (err) {
-    if (err instanceof SupervisorOfflineError) { _notifyOffline(ctx, err); return; }
-    ctx.ui.notify(`[pi-tether] restart failed: ${String(err)}`, "error");
-  }
-}
-
-/**
- * `/pi-tether daemon send <id> "<text>"` — injects a prompt into a
- * running daemon via its RPC stdin. The agent processes the prompt as
- * if a user typed it; output flows back via the relay/mesh, not here.
- *
- * Fire-and-forget at this layer — the CLI just confirms delivery.
- */
-async function _cmdDaemonSend(arg: string, ctx: Pick<ExtensionContext, "ui">): Promise<void> {
-  // Parse `<id> <text...>` — id is the first token, rest is the prompt.
-  // The text may be quoted; if so, strip the outer quotes. Otherwise
-  // take the entire remainder verbatim.
-  const m = arg.match(/^(\S+)\s+(?:"([^"]*)"|(.*))$/);
-  if (!m) {
-    ctx.ui.notify(
-      "[pi-tether] Usage: /pi-tether daemon send <id> \"<prompt text>\"",
-      "warning",
-    );
-    return;
-  }
-  const id = m[1]!;
-  const text = (m[2] ?? m[3] ?? "").trim();
-  if (!text) {
-    ctx.ui.notify("[pi-tether] daemon send: prompt text is empty.", "warning");
-    return;
-  }
-  try {
-    const data = await callSupervisor({ op: "send", id, text });
-    if (data.delivered) {
-      ctx.ui.notify(`[pi-tether] Sent to ${id}: ${text.slice(0, 60)}${text.length > 60 ? "…" : ""}`, "info");
-    } else {
-      ctx.ui.notify(`[pi-tether] daemon ${id} did not accept the prompt (not running?)`, "warning");
-    }
-  } catch (err) {
-    if (err instanceof SupervisorOfflineError) { _notifyOffline(ctx, err); return; }
-    ctx.ui.notify(`[pi-tether] daemon send failed: ${String(err)}`, "error");
-  }
-}
-
-// ── Cron — scheduled prompts for daemons (plan/39) ──────────────────────────
-
-/** Splits an arg string into tokens, honoring double-quoted groups. */
-function _tokenizeArgs(s: string): string[] {
-  const out: string[] = [];
-  const re = /"([^"]*)"|(\S+)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(s)) !== null) out.push(m[1] !== undefined ? m[1] : m[2]!);
-  return out;
-}
-
-/**
- * `/pi-tether cron <add|list|remove|enable|disable|run|log>` — schedules
- * recurring prompts to daemons via the supervisor. All subcommands require the
- * supervisor running (offline → friendly notice, not a crash).
- */
-async function _cmdCron(arg: string, ctx: Pick<ExtensionContext, "ui">): Promise<void> {
-  const trimmed = arg.trim();
-  const sp = trimmed.indexOf(" ");
-  const sub = (sp === -1 ? trimmed : trimmed.slice(0, sp)).toLowerCase();
-  const rest = sp === -1 ? "" : trimmed.slice(sp + 1).trim();
-  try {
-    switch (sub) {
-      case "":
-      case "list":    return await _cronList(ctx);
-      case "add":     return await _cronAdd(rest, ctx);
-      case "remove":
-      case "rm":      return await _cronMutate({ op: "cron_remove", job_id: rest.trim() }, rest.trim(), ctx);
-      case "enable":  return await _cronMutate({ op: "cron_enable", job_id: rest.trim(), enabled: true }, rest.trim(), ctx);
-      case "disable": return await _cronMutate({ op: "cron_enable", job_id: rest.trim(), enabled: false }, rest.trim(), ctx);
-      case "run":     return await _cronRun(rest.trim(), ctx);
-      case "log":     return await _cronLog(rest, ctx);
-      default:
-        ctx.ui.notify("[pi-tether] Usage: /pi-tether cron <add|list|remove|enable|disable|run|log>", "warning");
-    }
-  } catch (err) {
-    if (err instanceof SupervisorOfflineError) {
-      ctx.ui.notify(
-        "[pi-tether] Cron needs the supervisor running. Run `pi-tether install` " +
-        "(or start `pi-supervisord`).",
-        "warning",
-      );
-      return;
-    }
-    ctx.ui.notify(`[pi-tether] cron ${sub || "list"} failed: ${String(err)}`, "error");
-  }
-}
-
-async function _cronAdd(rest: string, ctx: Pick<ExtensionContext, "ui">): Promise<void> {
-  const toks = _tokenizeArgs(rest);
-  let tz: string | undefined;
-  let wake = false;
-  let skipBusy = true;
-  let catchup = false;
-  const pos: string[] = [];
-  for (let i = 0; i < toks.length; i++) {
-    const t = toks[i]!;
-    if (t === "--wake") wake = true;
-    else if (t === "--no-skip-busy") skipBusy = false;
-    else if (t === "--catchup") catchup = true;
-    else if (t === "--tz") tz = toks[++i];
-    else pos.push(t);
-  }
-  const [daemonId, schedule, prompt] = pos;
-  if (!daemonId || !schedule || !prompt) {
-    ctx.ui.notify(
-      '[pi-tether] Usage: /pi-tether cron add <daemonId> "<cron-expr>" "<prompt>" ' +
-      "[--tz Area/City] [--wake] [--no-skip-busy] [--catchup]",
-      "warning",
-    );
-    return;
-  }
-  const req: Extract<ControlRequest, { op: "cron_add" }> = {
-    op: "cron_add", daemon_id: daemonId, schedule, prompt,
-  };
-  if (tz) req.tz = tz;
-  if (wake) req.wake = true;
-  if (!skipBusy) req.skip_if_busy = false;
-  if (catchup) req.catchup = true;
-  const data = await callSupervisor(req);
-  ctx.ui.notify(
-    `[pi-tether] Cron ${data.job.id} added → daemon ${daemonId}: "${schedule}"` +
-    `${tz ? ` (${tz})` : ""}. Next run: ${data.job.next_run ?? "?"}`,
-    "info",
-  );
-}
-
-async function _cronList(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
-  const data = await callSupervisor({ op: "cron_list" });
-  if (data.jobs.length === 0) {
-    ctx.ui.notify("[pi-tether] No cron jobs.", "info");
-    return;
-  }
-  const lines = data.jobs.map((j) =>
-    `${j.enabled ? "✓" : "✗"} ${j.id}  "${j.schedule}"${j.tz ? ` (${j.tz})` : ""}  → ${j.daemon_id}  ` +
-    `next:${j.next_run ?? "?"}  last:${j.last_status ?? "—"}${j.last_run ? `@${j.last_run}` : ""}`,
-  );
-  ctx.ui.notify(`[pi-tether] Cron jobs (${data.jobs.length}):\n${lines.join("\n")}`, "info");
-}
-
-async function _cronMutate(
-  req: Extract<ControlRequest, { op: "cron_remove" | "cron_enable" }>,
-  jobId: string,
-  ctx: Pick<ExtensionContext, "ui">,
-): Promise<void> {
-  if (!jobId) {
-    ctx.ui.notify(`[pi-tether] Usage: /pi-tether cron ${req.op === "cron_remove" ? "remove" : "enable|disable"} <jobId>`, "warning");
-    return;
-  }
-  if (req.op === "cron_remove") {
-    const data = await callSupervisor(req);
-    ctx.ui.notify(data.removed ? `[pi-tether] Cron ${jobId} removed.` : `[pi-tether] No cron job ${jobId}.`, data.removed ? "info" : "warning");
-  } else {
-    const data = await callSupervisor(req);
-    ctx.ui.notify(
-      data.updated ? `[pi-tether] Cron ${jobId} ${data.enabled ? "enabled" : "disabled"}.` : `[pi-tether] No cron job ${jobId}.`,
-      data.updated ? "info" : "warning",
-    );
-  }
-}
-
-async function _cronRun(jobId: string, ctx: Pick<ExtensionContext, "ui">): Promise<void> {
-  if (!jobId) {
-    ctx.ui.notify("[pi-tether] Usage: /pi-tether cron run <jobId>", "warning");
-    return;
-  }
-  const data = await callSupervisor({ op: "cron_run", job_id: jobId });
-  ctx.ui.notify(`[pi-tether] Cron ${jobId} fired now → ${data.result}`, "info");
-}
-
-async function _cronLog(rest: string, ctx: Pick<ExtensionContext, "ui">): Promise<void> {
-  const toks = _tokenizeArgs(rest);
-  let jobId: string | undefined;
-  let tail = 20;
-  for (let i = 0; i < toks.length; i++) {
-    const t = toks[i]!;
-    if (t === "--tail") { const n = Number(toks[++i]); if (Number.isFinite(n)) tail = n; }
-    else if (!t.startsWith("--")) jobId = t;
-  }
-  const req: Extract<ControlRequest, { op: "cron_log" }> = { op: "cron_log", tail };
-  if (jobId) req.job_id = jobId;
-  const data = await callSupervisor(req);
-  if (data.entries.length === 0) {
-    ctx.ui.notify("[pi-tether] No cron log entries.", "info");
-    return;
-  }
-  const lines = data.entries.map((e) =>
-    `${new Date(e.ts).toISOString()}  ${e.fired ? "▶" : "∅"} ${e.result}  ${e.job_id} → ${e.daemon_id}  ${e.prompt_preview}`,
-  );
-  ctx.ui.notify(`[pi-tether] Cron log (last ${data.entries.length}):\n${lines.join("\n")}`, "info");
-}
-
-// ── Install/uninstall the supervisor service (plan/26 W3) ────────────────────
-//
-// Installs `pi-supervisord` as a user-level system service (systemd
-// `--user` unit on Linux, launchd LaunchAgent on macOS). Once installed:
-//   - Supervisor starts at login + survives reboots.
-//   - `pi-tether daemon start/stop/send/...` work without manually
-//     spawning the supervisor.
-// Uninstall is the inverse — leaves the registry (`daemons.json`) intact,
-// so re-installing later picks up where you left off.
-
-/**
- * `linkCli` controls whether we symlink `pi-tether` + `pi-supervisord`
- * into `~/.local/bin/`. The slash-command path passes `true` (user is
- * inside Pi's TUI — they installed via `pi install npm:pi-tether` and
- * need us to expose the CLI for them). The standalone-CLI path passes
- * `false` because the user is already running our binary from PATH (they
- * did `npm install -g pi-tether`), so re-linking would point their
- * `pi-tether` at the Pi-extension copy and diverge on upgrades.
- */
-/** Returns true on success, false when install failed (so the standalone CLI
- *  can exit non-zero — e.g. the Cockpit / CI detect failure by exit code).
- *  We do NOT process.exit here: this also runs inside the Pi TUI, where exiting
- *  would kill the session. */
-function _cmdInstall(ctx: Pick<ExtensionContext, "ui">, opts: { linkCli?: boolean } = {}): boolean {
-  const linkCli = opts.linkCli ?? false;
-  try {
-    const result = installService();
-    const sections = [
-      `[pi-tether] Supervisor service installed (${result.platform}).`,
-      `  Unit: ${result.unitPath}`,
-      `  Steps:\n${result.log.map((l) => "    " + l).join("\n")}`,
-    ];
-    if (linkCli) {
-      const link = linkCliBinaries();
-      sections.push(
-        `  CLI bins linked into ${link.binDir}:`,
-        link.links.map((l) => `    ${l.name} → ${l.target}`).join("\n"),
-        `  Steps:\n${link.log.map((l) => "    " + l).join("\n")}`,
-      );
-      if (!link.onPath) {
-        if (process.platform === "win32") {
-          sections.push(
-            `  ⚠ ${link.binDir} was just added to your user PATH (it wasn't there yet).`,
-            `    Open a NEW terminal and run \`pi-tether daemons\` to verify.`,
-          );
-        } else {
-          sections.push(
-            `  ⚠ ${link.binDir} is not on $PATH yet. Add this line to ~/.zshrc / ~/.bashrc:`,
-            `      export PATH="$HOME/.local/bin:$PATH"`,
-            `    Then open a new terminal and run \`pi-tether daemons\` to verify.`,
-          );
-        }
-      }
-    }
-    ctx.ui.notify(sections.join("\n"), "info");
-    return true;
-  } catch (err) {
-    ctx.ui.notify(`[pi-tether] install failed: ${String(err)}`, "error");
-    return false;
-  }
-}
-
-function _cmdUninstall(ctx: Pick<ExtensionContext, "ui">, opts: { linkCli?: boolean } = {}): void {
-  const linkCli = opts.linkCli ?? false;
-  try {
-    const result = uninstallService();
-    const sections = [
-      `[pi-tether] Supervisor service uninstalled (${result.platform}).`,
-      `  Unit: ${result.unitPath} (${result.removed ? "removed" : "not present"})`,
-      `  Steps:\n${result.log.map((l) => "    " + l).join("\n")}`,
-      `  Note: daemons registry (~/.pi/remote/daemons.json) kept — re-install restores everything.`,
-    ];
-    if (linkCli) {
-      const unlink = unlinkCliBinaries();
-      sections.push(
-        `  CLI bins cleanup (${unlink.binDir}):`,
-        unlink.removed
-          .map((r) => `    ${r.name} (${r.existed ? "removed" : "not present"})`)
-          .join("\n"),
-      );
-    }
-    ctx.ui.notify(sections.join("\n"), "info");
-  } catch (err) {
-    ctx.ui.notify(`[pi-tether] uninstall failed: ${String(err)}`, "error");
   }
 }
 
@@ -3648,437 +2893,6 @@ export function routeClientMessage(
   const fallback = [..._activePeers.values()].pop();
   if (!fallback) return;
   _routeClientMessageFrom(fallback, msg, ctx);
-}
-
-// ── session_sync handler + helpers ────────────────────────────────────────────
-
-/**
- * `session_sync` is a per-sender query: the owner asking gets the reply,
- * not the whole broadcast. Otherwise a session_sync from owner A would
- * also dump history to owner B's wire — duplicate traffic + the wrong
- * `in_reply_to`.
- */
-function _handleSessionSync(
-  sender: PlainPeerChannel,
-  msg: Extract<ClientMessage, { type: "session_sync" }>,
-): void {
-  _sendQueuedState(sender);
-  // Plan/73: learn thinking capability on arrival (before the empty-session
-  // early return — declaring still activates even with no history yet).
-  const senderId = _peerIdForChannel(sender);
-  // Plan/73 review item 2: capability tracks the LATEST sync, not the first
-  // one — a sync without `thinking: true` removes the peer from the set.
-  if (senderId !== null) {
-    if (msg.thinking === true) _thinkingCapablePeers.add(senderId);
-    else _thinkingCapablePeers.delete(senderId);
-  }
-  if (_sessionStartedAt === null) {
-    sender.send({
-      type: "session_history",
-      in_reply_to: msg.id,
-      session_started_at: 0,
-      events: [],
-      eos: true,
-      truncated: false,
-    });
-    return;
-  }
-
-  // Mirror semantics: always return the last N events. App SUBSTITUTES its
-  // local cache with this response — no delta/since_ts logic.
-  const serverLimit = _getSyncLimit();
-  const requested = msg.limit ?? serverLimit;
-  const effectiveLimit = Math.min(requested, serverLimit);  // server clamps
-
-  // Plan/73: thinking events replay only for this sender if it declared the
-  // capability (in this sync or an earlier one).
-  const allEvents = _mapAgentMessagesToEvents(
-    getMessageBuffer(),
-    senderId !== null && _thinkingCapablePeers.has(senderId),
-  );
-  const slice = effectiveLimit > 0 ? allEvents.slice(-effectiveLimit) : [];
-  const truncated = allEvents.length > effectiveLimit;
-
-  sender.send({
-    type: "session_history",
-    in_reply_to: msg.id,
-    session_started_at: _sessionStartedAt,
-    events: slice,
-    eos: true,
-    truncated,
-  });
-
-  // Plan/57 — replay ask_user flows still awaiting an answer. The bridge
-  // broadcasts `started` once; a peer that connects afterwards would otherwise
-  // see the tool call as plain history text while the desktop stays blocked on
-  // the TUI dialog (reproduced: close the app, fire ask_user, reopen → no
-  // sheet). Sent AFTER the history so the modal opens over a synced chat, and
-  // per-sender like the rest of this handler — a sync from owner A must not
-  // pop a modal on owner B. Flows past FLOW_TTL_MS are already gone from the
-  // bridge, so an abandoned flow is never resurrected.
-  for (const req of _extensionUiBridge?.pendingRequests() ?? []) {
-    sender.send(req);
-  }
-  // Same hole, headless (daemon/RPC) mode: the headless bridge registers the
-  // flow even with zero peers attached (its broadcast is a no-op then), so a
-  // question fired while the app was closed replays here on reopen. Same
-  // per-sender, after-history ordering and TTL guarantee as above.
-  for (const req of _headlessAskBridge?.pendingRequests() ?? []) {
-    sender.send(req);
-  }
-}
-
-/**
- * Resets the Pi-side session view after a SUCCESSFUL `session_new`. The app's
- * New Session clears its local store on `action_ok`, but that alone isn't
- * durable: `_messageBuffer` (which answers `session_sync`) is append-only and
- * `_sessionStartedAt` is stamped once, so a later reconnect/restart would
- * replay the OLD history. We clear the buffer, restamp the clock, and
- * broadcast an EMPTY `session_history` — the exact shape `_handleSessionSync`
- * sends, just with `events: []` — so every attached owner drops the stale
- * conversation. The app's `_applyHistory` substitutes its cache wholesale, so
- * no new app-side code is needed.
- *
- * Unlike a per-request session_history reply (which must go to the sender
- * channel only — see `_broadcastToActive`), this is an intentional fan-out:
- * a new session is global state, so every owner must see the reset.
- */
-function _resetSessionForNew(inReplyTo: string): void {
-  resetMessageBuffer();
-  resetSteerState();
-  _resetQueuedItems({ broadcast: true });
-  _sessionStartedAt = Date.now();
-  _broadcastToActive({
-    type: "session_history",
-    in_reply_to: inReplyTo,
-    session_started_at: _sessionStartedAt,
-    events: [],
-    eos: true,
-    truncated: false,
-  });
-}
-
-type ToolArgs = Record<string, unknown>;
-type DiffLine =
-  | { kind: "context"; oldLine?: number; newLine?: number; text: string }
-  | { kind: "remove"; oldLine?: number; text: string }
-  | { kind: "add"; newLine?: number; text: string }
-  | { kind: "ellipsis" };
-
-function _enrichToolArgs(tool: string, args: unknown): ToolArgs {
-  if (!args || typeof args !== "object") return {};
-  const base = args as ToolArgs;
-
-  switch (tool.toLowerCase()) {
-    case "edit":
-      return _enrichEditToolArgs(base);
-    default:
-      return base;
-  }
-}
-
-function _enrichEditToolArgs(base: ToolArgs): ToolArgs {
-  const filePath = _stringArg(base, ["path", "file_path"]);
-  const rawEdits = base["edits"];
-  const edits = Array.isArray(rawEdits) ? rawEdits : [base];
-  const text = _readToolFile(filePath);
-  const hunks: { lines: DiffLine[] }[] = [];
-  let searchFrom = 0;
-  for (const rawEdit of edits) {
-    if (!rawEdit || typeof rawEdit !== "object") continue;
-    const edit = rawEdit as ToolArgs;
-    const oldText = _stringArg(edit, ["oldText", "old_text", "old_string", "oldString"]);
-    const newText = _stringArg(edit, ["newText", "new_text", "new_string", "newString"]);
-    if (!oldText && !newText) continue;
-
-    const matchAt = oldText && text !== null ? text.indexOf(oldText, searchFrom) : -1;
-    const fallbackAt = oldText && matchAt < 0 && text !== null ? text.indexOf(oldText) : matchAt;
-    const startOffset = fallbackAt >= 0 ? fallbackAt : searchFrom;
-    if (text === null) continue;
-    const hunk = _buildEditHunk(text, startOffset, oldText, newText);
-    if (hunk.length > 0) hunks.push({ lines: hunk });
-    searchFrom = startOffset + Math.max(oldText.length, 1);
-  }
-
-  return hunks.length === 0 ? base : { ...base, hunks };
-}
-
-function _readToolFile(filePath: string): string | null {
-  if (!filePath) return null;
-  const cwd = _lastCtx && "cwd" in _lastCtx ? _lastCtx.cwd : process.cwd();
-  const homePath = filePath.startsWith("~/") && process.env.HOME
-    ? resolve(process.env.HOME, filePath.slice(2))
-    : null;
-  const candidates = [filePath, resolve(cwd, filePath), resolve(process.cwd(), filePath), homePath]
-    .filter((p): p is string => typeof p === "string");
-  for (const candidate of candidates) {
-    try {
-      return readFileSync(candidate, "utf8");
-    } catch {
-      // try next candidate
-    }
-  }
-  return null;
-}
-
-
-function _buildEditHunk(
-  fileText: string,
-  startOffset: number,
-  oldText: string,
-  newText: string,
-): DiffLine[] {
-  const context = 4;
-  const fileLines = fileText.split("\n");
-  const oldLines = _splitPreviewLines(oldText);
-  const newLines = _splitPreviewLines(newText);
-  const oldStart = _lineNumberAt(fileText, startOffset);
-  const newStart = oldStart;
-  const startIndex = oldStart - 1;
-  const beforeStart = Math.max(0, startIndex - context);
-  const afterStart = startIndex + oldLines.length;
-  const afterEnd = Math.min(fileLines.length, afterStart + context);
-  const out: DiffLine[] = [];
-
-  if (beforeStart > 0) out.push({ kind: "ellipsis" });
-  for (let i = beforeStart; i < startIndex; i++) {
-    out.push({ kind: "context", oldLine: i + 1, newLine: i + 1, text: fileLines[i] ?? "" });
-  }
-  let commonPrefix = 0;
-  while (
-    commonPrefix < oldLines.length &&
-    commonPrefix < newLines.length &&
-    oldLines[commonPrefix] === newLines[commonPrefix]
-  ) {
-    commonPrefix++;
-  }
-
-  let commonSuffix = 0;
-  while (
-    commonSuffix < oldLines.length - commonPrefix &&
-    commonSuffix < newLines.length - commonPrefix &&
-    oldLines[oldLines.length - 1 - commonSuffix] === newLines[newLines.length - 1 - commonSuffix]
-  ) {
-    commonSuffix++;
-  }
-
-  for (let i = 0; i < commonPrefix; i++) {
-    out.push({ kind: "context", oldLine: oldStart + i, newLine: newStart + i, text: oldLines[i] ?? "" });
-  }
-  for (let i = commonPrefix; i < oldLines.length - commonSuffix; i++) {
-    out.push({ kind: "remove", oldLine: oldStart + i, text: oldLines[i] ?? "" });
-  }
-  for (let i = commonPrefix; i < newLines.length - commonSuffix; i++) {
-    out.push({ kind: "add", newLine: newStart + i, text: newLines[i] ?? "" });
-  }
-  for (let i = oldLines.length - commonSuffix; i < oldLines.length; i++) {
-    const newLine = newStart + newLines.length - (oldLines.length - i);
-    out.push({ kind: "context", oldLine: oldStart + i, newLine, text: oldLines[i] ?? "" });
-  }
-  for (let i = afterStart; i < afterEnd; i++) {
-    const newLine = newStart + newLines.length + (i - afterStart);
-    out.push({ kind: "context", oldLine: i + 1, newLine, text: fileLines[i] ?? "" });
-  }
-  if (afterEnd < fileLines.length) out.push({ kind: "ellipsis" });
-  return out;
-}
-
-function _lineNumberAt(text: string, offset: number): number {
-  let line = 1;
-  for (let i = 0; i < Math.max(0, offset); i++) if (text[i] === "\n") line++;
-  return line;
-}
-
-function _splitPreviewLines(text: string): string[] {
-  if (!text) return [];
-  const lines = text.split("\n");
-  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  return lines;
-}
-
-function _stringArg(args: ToolArgs, keys: string[]): string {
-  for (const key of keys) {
-    const value = args[key];
-    if (typeof value === "string") return value;
-  }
-  return "";
-}
-
-/**
- * Plan/73: reverse-lookup the appPeerId key of a sender channel in
- * `_activePeers` (senders are keyed by peer id there; the channel itself
- * keeps its remotePeerId private).
- */
-function _peerIdForChannel(channel: PlainPeerChannel): string | null {
-  for (const [id, ch] of _activePeers) if (ch === channel) return id;
-  return null;
-}
-
-function _stringifyContent(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((c) => {
-      if (!c || typeof c !== "object") return "";
-      const block = c as { type?: string; text?: unknown };
-      return block.type === "text" ? String(block.text ?? "") : "";
-    })
-    .join("");
-}
-
-/**
- * Stringify a tool result consistently for BOTH the live `tool_execution_end`
- * broadcast AND the history mapper, so the app shows the same text live and on
- * re-sync. The SDK's `ToolExecutionEndEvent.result` is `any` — usually a
- * content-array of `{type:"text"}` blocks; `String()` on that yields the
- * "[object Object]" bug. Rules: string → as-is; content-array → join its text
- * (same as `_stringifyContent`); any other object → readable JSON; other
- * primitives → `String()`; null/undefined → "". Never "[object Object]".
- */
-function _stringifyToolResult(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) return _stringifyContent(value);
-  if (value !== null && typeof value === "object") {
-    // The LIVE `tool_execution_end` result is a WRAPPER object
-    // `{ content: [{type:"text",...}], details:{} }` — not the bare
-    // content-array the history path (`m.content`) carries. Unwrap `content`
-    // (or a plain `text`) so live == re-sync; JSON is only the last fallback.
-    const obj = value as { content?: unknown; text?: unknown };
-    if (Array.isArray(obj.content)) return _stringifyContent(obj.content);
-    if (typeof obj.text === "string") return obj.text;
-    try { return JSON.stringify(value); } catch { return ""; }
-  }
-  return value === null || value === undefined ? "" : String(value);
-}
-
-/**
- * Plan/30: extract `ImageContent` blocks ({type:"image", data, mimeType}) from
- * an SDK message's content and map them to the wire shape (`mimeType` → `mime`).
- * Used by the history mapper so a re-synced image bubble keeps its bytes —
- * `_stringifyContent` only pulls text and would otherwise drop the image.
- */
-function _imagesFromContent(content: unknown): WireImage[] {
-  if (!Array.isArray(content)) return [];
-  const out: WireImage[] = [];
-  for (const c of content) {
-    if (!c || typeof c !== "object") continue;
-    const block = c as { type?: string; data?: unknown; mimeType?: unknown };
-    if (block.type === "image" && typeof block.data === "string" && typeof block.mimeType === "string") {
-      out.push({ data: block.data, mime: block.mimeType });
-    }
-  }
-  return out;
-}
-
-/**
- * Plan/73 clamp: thinking text is capped per event so a `session_history`
- * frame stays under the relay's 4 MiB cap (reasoning can run to hundreds of
- * KB per turn). Suffix marks the truncation for the app.
- */
-const THINKING_MAX_CHARS = 16 * 1024;
-
-function _truncateThinking(text: string): string {
-  return text.length > THINKING_MAX_CHARS
-    ? text.slice(0, THINKING_MAX_CHARS) + "… (truncated)"
-    : text;
-}
-
-/**
- * Maps SDK AgentMessage[] (UserMessage / AssistantMessage / ToolResultMessage)
- * into the flat SessionHistoryEvent[] shape consumed by the app.
- *
- * Caveats (see report): in_reply_to of agent_message is the *last* user_input
- * id seen in a linear scan — fine for typical conversational flow but not
- * a perfect reconstruction of multi-turn ordering when tools interleave.
- * Stable id for user_input is `sync_<timestamp>`.
- */
-export function _mapAgentMessagesToEvents(
-  messages: BufferMsg[],
-  includeThinking = false,
-): SessionHistoryEvent[] {
-  const events: SessionHistoryEvent[] = [];
-  let lastUserId: string | null = null;
-
-  for (const m of messages) {
-    const ts = typeof m.timestamp === "number" ? m.timestamp : 0;
-
-    if (m.role === "compaction") {
-      // Plan/32: re-render the compaction notice on history re-sync.
-      events.push({
-        ts,
-        type: "compaction",
-        summary: typeof m.content === "string" ? m.content : "",
-        tokens_before: typeof m.tokensBefore === "number" ? m.tokensBefore : 0,
-      });
-    } else if (m.role === "user") {
-      const id = `sync_${ts}`;
-      lastUserId = id;
-      // Plan/30: keep any image blocks so a re-sync rebuilds the bubble. The
-      // bytes are already in _messageBuffer; only attach `images` when present
-      // so the text-only path stays byte-identical (no `images` key).
-      const images = _imagesFromContent(m.content);
-      const ev: SessionHistoryEvent = {
-        ts,
-        type: "user_input",
-        id,
-        text: _stringifyContent(m.content),
-      };
-      if (images.length > 0) ev.images = images;
-      events.push(ev);
-    } else if (m.role === "assistant") {
-      const content = Array.isArray(m.content) ? m.content : [];
-      const usage = m.usage
-        ? { input_tokens: m.usage.input ?? 0, output_tokens: m.usage.output ?? 0 }
-        : undefined;
-      for (const raw of content) {
-        if (!raw || typeof raw !== "object") continue;
-        const block = raw as { type?: string; text?: unknown; thinking?: unknown; id?: unknown; name?: unknown; arguments?: unknown };
-        if (includeThinking && block.type === "thinking") {
-          // Plan/73: SDK ThinkingContent carries `thinking: string`. Emitted
-          // before the agent_message text of the same message (SDK content-array
-          // order puts thinking first) with the same `in_reply_to`.
-          const text = _truncateThinking(String(block.thinking ?? ""));
-          if (!text) continue;
-          events.push({
-            ts,
-            type: "thinking",
-            in_reply_to: lastUserId ?? `sync_${ts}`,
-            text,
-          });
-        } else if (block.type === "text") {
-          const text = String(block.text ?? "");
-          if (!text) continue;
-          const ev: SessionHistoryEvent = {
-            ts,
-            type: "agent_message",
-            in_reply_to: lastUserId ?? `sync_${ts}`,
-            text,
-            ...(usage ? { usage } : {}),
-          };
-          events.push(ev);
-        } else if (block.type === "toolCall") {
-          events.push({
-            ts,
-            type: "tool_request",
-            tool_call_id: String(block.id ?? ""),
-            tool: String(block.name ?? ""),
-            args: (block.arguments as Record<string, unknown>) ?? {},
-          });
-        }
-      }
-    } else if (m.role === "toolResult") {
-      // Same helper as the live `tool_execution_end` broadcast → live == re-sync.
-      const text = _stringifyToolResult(m.content);
-      const tcid = String(m.toolCallId ?? "");
-      events.push(
-        m.isError
-          ? { ts, type: "tool_result", tool_call_id: tcid, error: text }
-          : { ts, type: "tool_result", tool_call_id: tcid, result: text },
-      );
-    }
-  }
-
-  return events;
 }
 
 // ── Standalone CLI ────────────────────────────────────────────────────────────
