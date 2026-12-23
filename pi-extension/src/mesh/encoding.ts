@@ -283,3 +283,30 @@ export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   }
   return true;
 }
+
+/** Standard-base64 alphabet membership check (charCode form, hot-loop friendly). */
+function isBase64Char(code: number): boolean {
+  return (code >= 48 && code <= 57) // 0-9
+    || (code >= 65 && code <= 90) // A-Z
+    || (code >= 97 && code <= 122) // a-z
+    || code === 43 // +
+    || code === 47; // /
+}
+
+/** Strict standard-base64 shape check (length %4, padding only at the end). */
+export function isStrictBase64(data: string): boolean {
+  if (data.length === 0 || data.length % 4 !== 0) return false;
+  if (data.startsWith("=")) return false;
+
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  for (let i = 0; i < data.length; i += 1) {
+    const code = data.charCodeAt(i);
+    if (i >= data.length - padding) {
+      if (code !== 61) return false;
+      continue;
+    }
+    if (!isBase64Char(code)) return false;
+  }
+
+  return true;
+}

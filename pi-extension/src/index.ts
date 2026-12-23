@@ -37,7 +37,7 @@ import type {
   ExtensionContext,
   ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
-import { SettingsManager, convertToPng } from "@earendil-works/pi-coding-agent";
+import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { type Ed25519Keypair } from "./pairing/crypto.js";
 import { buildQRUri, qrSession, renderQRAscii, clampPairTtlMs, TOKEN_TTL_MS } from "./pairing/qr.js";
 import {
@@ -55,6 +55,7 @@ import { MeshClient } from "./mesh/client.js";
 import {
   canonicalizeEd25519PublicKey,
   decodeEd25519PublicKey,
+  isStrictBase64,
   publicKeyFingerprint,
 } from "./mesh/encoding.js";
 import { SelfRevoke } from "./mesh/self_revoke.js";
@@ -79,6 +80,39 @@ import {
   type HeadlessAskBridge,
 } from "./headless_ask_bridge.js";
 import { roomIdFor } from "./rooms.js";
+import {
+  _deliverImageUserMessage,
+  _echoUserMessage,
+  _filterInternalMessagesFromContext,
+  _flushPendingReceivedImagePreviews,
+  _registerReceivedImageRenderer,
+  clearPendingReceivedImagePreviews,
+  initReceivedImages,
+} from "./received_images.js";
+import {
+  _broadcastConsumedSteerForUserContent,
+  _clearQueuedItems,
+  _maybeDrainQueuedItem,
+  _resetQueuedItems,
+  _sendQueuedState,
+  _trackPendingSteer,
+  _upsertQueuedItem,
+  getMessageBuffer,
+  hasQueuedItems,
+  initQueueState,
+  resetLastConsumedSteer,
+  resetMessageBuffer,
+  resetSteerState,
+  type BufferMsg,
+} from "./queue_state.js";
+import { _getSyncLimit, _persistModelDefault } from "./session_settings.js";
+
+// Test hooks live in the extracted modules but must stay importable here.
+export {
+  _getPendingSteerIdsForTest,
+  _getMessageBufferForTest,
+  _setMessageBufferForTest,
+} from "./queue_state.js";
 import { registerAgentTools } from "./session/tools.js";
 import { formatPeerInventory } from "./session/peer_inventory.js";
 import { MeshNode } from "./session/mesh_node.js";
@@ -114,7 +148,7 @@ import { runSetupWizard, type WizardUI } from "./session/setup_wizard.js";
 import { updateFooter, type FooterState } from "./ui/footer.js";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chmodSync, mkdtempSync, mkdirSync, copyFileSync, existsSync, unlinkSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
+import { mkdirSync, copyFileSync, existsSync, unlinkSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { spawnSync } from "node:child_process";
 import { hostname, tmpdir } from "node:os";
@@ -126,7 +160,6 @@ import {
   isWebSocketScheme,
   toWebSocketUrl,
 } from "./config.js";
-import { Box, Container, Image, Text } from "@earendil-works/pi-tui";
 
 // ── State machine ─────────────────────────────────────────────────────────────
 //
@@ -187,51 +220,26 @@ const _activePeers = new Map<string, PlainPeerChannel>();
 const _thinkingCapablePeers = new Set<string>();
 let _peerShort = "";  // shortid of the most recently attached peer (UX hint only)
 
-const PI_TETHER_RECEIVED_IMAGE_TYPE = "pi-tether:received-image";
-const RECEIVED_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+// ── Received-image pipeline (extracted to ./received_images.ts) ──────────────
+initReceivedImages({
+  getPi: () => _pi,
+  isBusy: () => _currentTurnId !== null || _myRoomMeta?.working === true,
+  getCurrentTurnId: () => _currentTurnId,
+  setCurrentTurnId: (id) => { _currentTurnId = id; },
+  broadcastToActive: (msg) => _broadcastToActive(msg),
+  wakeAgent: _wakeAgent,
+  trackPendingSteer: _trackPendingSteer,
+});
+initQueueState({
+  isBusy: () => _currentTurnId !== null || _myRoomMeta?.working === true,
+  getCurrentTurnId: () => _currentTurnId,
+  setCurrentTurnId: (id) => { _currentTurnId = id; },
+  broadcastToActive: (msg) => _broadcastToActive(msg),
+  wakeAgent: _wakeAgent,
+  echoUserMessage: _echoUserMessage,
+  stringifyContent: _stringifyContent,
+});
 
-type ReceivedImageDetails = {
-  messageId: string;
-  index: number;
-  mime: string;
-  size?: number;
-  path?: string;
-  previewPath?: string;
-  text?: string;
-  error?: string;
-  reason?: string;
-};
-
-const IMAGE_PREVIEW_MIME = "image/png";
-const IMAGE_CACHE_PREFIX = "pi-app-";
-type ReceivedImagePreviewDelivery = "immediate" | "defer";
-let _imageCacheDir: string | undefined;
-const _pendingReceivedImagePreviews: ReceivedImageDetails[] = [];
-
-function _isBase64Char(code: number): boolean {
-  return (code >= 48 && code <= 57) // 0-9
-    || (code >= 65 && code <= 90) // A-Z
-    || (code >= 97 && code <= 122) // a-z
-    || code === 43 // +
-    || code === 47; // /
-}
-
-function _isStrictBase64(data: string): boolean {
-  if (data.length === 0 || data.length % 4 !== 0) return false;
-  if (data.startsWith("=")) return false;
-
-  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
-  for (let i = 0; i < data.length; i += 1) {
-    const code = data.charCodeAt(i);
-    if (i >= data.length - padding) {
-      if (code !== 61) return false;
-      continue;
-    }
-    if (!_isBase64Char(code)) return false;
-  }
-
-  return true;
-}
 
 let _myRoomId: string | null = null;   // this Pi's room id (derived from cwd)
 // Plan/28 Wave D.1: `thinking` published alongside `model` so the app's
@@ -337,410 +345,6 @@ function _publishWorking(working: boolean): void {
   }
 }
 
-function _imageCacheRootDir(): string {
-  if (_imageCacheDir) {
-    try { mkdirSync(_imageCacheDir, { recursive: true, mode: 0o700 }); } catch {}
-    try { chmodSync(_imageCacheDir, 0o700); } catch {}
-    return _imageCacheDir;
-  }
-  const dir = mkdtempSync(join(tmpdir(), IMAGE_CACHE_PREFIX));
-  try { chmodSync(dir, 0o700); } catch {}
-  _imageCacheDir = dir;
-  return dir;
-}
-
-function _imageExtension(mime: string): string | undefined {
-  if (mime === "image/jpeg") return "jpg";
-  if (mime === "image/png") return "png";
-  if (mime === "image/webp") return "webp";
-  if (mime === "image/gif") return "gif";
-  return undefined;
-}
-
-function _safeFilenameToken(value: string): string {
-  // Single linear pass: dashes (valid or from invalid chars) collapse into runs of one.
-  let out = "";
-  for (const ch of value) {
-    if (/[A-Za-z0-9._]/.test(ch)) {
-      out += ch;
-    } else if (out.length === 0 || out[out.length - 1] !== "-") {
-      out += "-";
-    }
-  }
-  let start = 0;
-  let end = out.length;
-  while (start < end && out[start] === "-") start++;
-  while (end > start && out[end - 1] === "-") end--;
-  return out.slice(start, end) || "message";
-}
-
-function _safePreviewPath(dir: string, messageId: string, index: number): string {
-  return join(dir, `${_safeFilenameToken(messageId)}-${index}.preview.png`);
-}
-
-function _cleanupPreviewFile(previewPath: string): void {
-  try {
-    if (existsSync(previewPath)) unlinkSync(previewPath);
-  } catch {
-    // best effort
-  }
-}
-
-async function _renderablePngPathFromImage(
-  imageData: string,
-  mime: string,
-  previewPath: string,
-): Promise<string | undefined> {
-  if (mime === IMAGE_PREVIEW_MIME) return undefined;
-
-  try {
-    const converted = await convertToPng(imageData, mime);
-    if (!converted || converted.mimeType !== IMAGE_PREVIEW_MIME || !converted.data) {
-      return undefined;
-    }
-
-    const previewBytes = Buffer.from(converted.data, "base64");
-    if (previewBytes.length === 0 || previewBytes.length > RECEIVED_IMAGE_MAX_BYTES) {
-      return undefined;
-    }
-
-    try {
-      writeFileSync(previewPath, previewBytes, { mode: 0o600 });
-      try { chmodSync(previewPath, 0o600); } catch {}
-      return previewPath;
-    } catch {
-      _cleanupPreviewFile(previewPath);
-    }
-  } catch {
-    _cleanupPreviewFile(previewPath);
-  }
-
-  return undefined;
-}
-
-function _decodeImagePayload(data: string, mime: string): { ok: true; decoded: Buffer; size: number } | { ok: false; reason: string } {
-  if (!_imageExtension(mime)) return { ok: false, reason: `unsupported mime: ${mime}` };
-  if (data.startsWith("data:")) return { ok: false, reason: "data URI payloads are not supported" };
-  if (!_isStrictBase64(data)) return { ok: false, reason: "invalid base64 payload" };
-
-  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
-  const estimate = (data.length / 4) * 3 - padding;
-  if (estimate > RECEIVED_IMAGE_MAX_BYTES) {
-    return { ok: false, reason: `image too large (${estimate} bytes)` };
-  }
-
-  const decoded = Buffer.from(data, "base64");
-  if (decoded.length === 0 || decoded.length > RECEIVED_IMAGE_MAX_BYTES) {
-    return { ok: false, reason: `invalid decoded image size (${decoded.length} bytes)` };
-  }
-
-  return { ok: true, decoded, size: decoded.length };
-}
-
-function _sendReceivedImagePreviewNow(details: ReceivedImageDetails): void {
-  if (!_pi) return;
-  try {
-    _pi.sendMessage<ReceivedImageDetails>({
-      customType: PI_TETHER_RECEIVED_IMAGE_TYPE,
-      content: "",
-      display: true,
-      details,
-    });
-  } catch {
-    // TUI preview is best-effort; skip on failure.
-  }
-}
-
-function _shouldDeferReceivedImagePreview(): boolean {
-  return _currentTurnId !== null || _myRoomMeta?.working === true;
-}
-
-function _sendReceivedImagePreview(
-  details: ReceivedImageDetails,
-  delivery: ReceivedImagePreviewDelivery = "immediate",
-): void {
-  if (delivery === "defer" || _shouldDeferReceivedImagePreview()) {
-    _pendingReceivedImagePreviews.push(details);
-    return;
-  }
-  _sendReceivedImagePreviewNow(details);
-}
-
-function _flushPendingReceivedImagePreviews(): void {
-  if (_pendingReceivedImagePreviews.length === 0) return;
-  const pending = _pendingReceivedImagePreviews.splice(0);
-  for (const details of pending) _sendReceivedImagePreviewNow(details);
-}
-
-async function _collectReceivedImagePreviews(msg: ClientUserMessage): Promise<ReceivedImageDetails[]> {
-  if (!msg.images || msg.images.length === 0) return [];
-
-  const previews: ReceivedImageDetails[] = [];
-  const text = typeof msg.text === "string" ? msg.text : "";
-  const dir = _imageCacheRootDir();
-
-  for (let i = 0; i < msg.images.length; i += 1) {
-    const image = msg.images[i];
-    const mime = typeof image?.mime === "string" ? image.mime : "unknown";
-
-    if (!image || typeof image.data !== "string") {
-      console.error(`[pi-tether] malformed image in message ${msg.id} index=${i}`);
-      previews.push({
-        messageId: msg.id,
-        index: i,
-        mime,
-        ...(text ? { text } : {}),
-        error: "malformed image payload",
-        reason: "missing mime/data payload fields",
-      });
-      continue;
-    }
-
-    const decoded = _decodeImagePayload(image.data, image.mime);
-    if (!decoded.ok) {
-      console.error(`[pi-tether] skipped image id=${msg.id} index=${i}: ${decoded.reason}`);
-      previews.push({
-        messageId: msg.id,
-        index: i,
-        mime: image.mime,
-        ...(text ? { text } : {}),
-        error: "invalid image payload",
-        reason: decoded.reason,
-      });
-      continue;
-    }
-
-    const ext = _imageExtension(image.mime);
-    if (!ext) {
-      console.error(`[pi-tether] unsupported image mime in message ${msg.id} index=${i}: ${image.mime}`);
-      previews.push({
-        messageId: msg.id,
-        index: i,
-        mime: image.mime,
-        ...(text ? { text } : {}),
-        error: "invalid image payload",
-        reason: `unsupported mime: ${image.mime}`,
-      });
-      continue;
-    }
-
-    const filename = `${_safeFilenameToken(msg.id)}-${i}.${ext}`;
-    const path = join(dir, filename);
-
-    try {
-      writeFileSync(path, decoded.decoded, { mode: 0o600 });
-      try { chmodSync(path, 0o600); } catch {}
-
-      const previewPath =
-        image.mime === IMAGE_PREVIEW_MIME
-          ? undefined
-          : await _renderablePngPathFromImage(
-              image.data,
-              image.mime,
-              _safePreviewPath(dir, msg.id, i),
-            );
-
-      previews.push({
-        messageId: msg.id,
-        index: i,
-        mime: image.mime,
-        size: decoded.size,
-        path,
-        ...(previewPath ? { previewPath } : {}),
-        ...(text ? { text } : {}),
-      });
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      console.error(`[pi-tether] failed saving image id=${msg.id} index=${i}: ${detail}`);
-      previews.push({
-        messageId: msg.id,
-        index: i,
-        mime: image.mime,
-        ...(text ? { text } : {}),
-        path,
-        error: "failed to save image",
-        reason: detail,
-      });
-    }
-  }
-
-  return previews;
-}
-
-async function _emitReceivedImagePreviews(
-  msg: ClientUserMessage,
-  delivery: ReceivedImagePreviewDelivery = "immediate",
-): Promise<void> {
-  const previews = await _collectReceivedImagePreviews(msg);
-  for (const preview of previews) _sendReceivedImagePreview(preview, delivery);
-}
-
-function _registerReceivedImageRenderer(pi: ExtensionAPI): void {
-  pi.registerMessageRenderer<ReceivedImageDetails>(
-    PI_TETHER_RECEIVED_IMAGE_TYPE,
-    (message, _options, theme) => {
-      const details = (message.details ?? {}) as Partial<ReceivedImageDetails>;
-      const path = typeof details.path === "string" ? details.path : "";
-      const previewPath = typeof details.previewPath === "string" ? details.previewPath : "";
-      const mime = typeof details.mime === "string" ? details.mime : "application/octet-stream";
-      const inlineImagePath = previewPath.length > 0
-        ? previewPath
-        : (mime === IMAGE_PREVIEW_MIME ? path : "");
-      const size = typeof details.size === "number" ? details.size : undefined;
-      const index = typeof details.index === "number" ? details.index : undefined;
-      const text = typeof details.text === "string" ? details.text.trim() : "";
-      const messageId = typeof details.messageId === "string" ? details.messageId : "unknown";
-      const error = typeof details.error === "string" ? details.error : undefined;
-      const reason = typeof details.reason === "string" ? details.reason : undefined;
-
-      const label = `📷 Photo from Android (${messageId}${index !== undefined ? ` #${index}` : ""})`;
-      const lines = [
-        theme.fg("customMessageLabel", label),
-        theme.fg("customMessageText", `Saved: ${path || "(not saved)"}`),
-      ];
-      if (size !== undefined) lines.push(theme.fg("customMessageText", `Size: ${size} bytes`));
-      if (mime) lines.push(theme.fg("customMessageText", `MIME: ${mime}`));
-      if (error) lines.push(theme.fg("customMessageText", `Error: ${error}`));
-      if (reason) lines.push(theme.fg("customMessageText", `Reason: ${reason}`));
-      if (text) lines.push(theme.fg("customMessageText", `Text: ${text}`));
-
-      const container = new Container();
-      const metadata = new Box(1, 1, (line) => theme.bg("customMessageBg", line));
-      metadata.addChild(new Text(lines.join("\n")));
-      container.addChild(metadata);
-
-      if (inlineImagePath && !error) {
-        try {
-          const imageData = readFileSync(inlineImagePath).toString("base64");
-          if (imageData.length > 0) {
-            const image = new Image(imageData, IMAGE_PREVIEW_MIME, {
-              fallbackColor: (str) => theme.fg("customMessageText", str),
-            });
-            // Keep Kitty image rows out of Box padding/background so pi-tui can
-            // preserve the empty reserved rows that make inline images visible.
-            container.addChild(image);
-          }
-        } catch {
-          // Keep the metadata-only fallback on any IO/terminal issue.
-        }
-      }
-
-      return container;
-    },
-  );
-}
-
-function _isReceivedImageContextMessage(message: unknown): boolean {
-  return typeof message === "object"
-    && message !== null
-    && (message as { role?: unknown }).role === "custom"
-    && (message as { customType?: unknown }).customType === PI_TETHER_RECEIVED_IMAGE_TYPE;
-}
-
-/**
- * Issue #105 — pure-data events must not reach the model.
- *
- * `display: false` only suppresses TUI rendering. Pi still persists the message
- * as a `CustomMessageEntry`, and those DO participate in LLM context, so every
- * relay flap / name collision / pairing was being replayed to the model on
- * every subsequent call ("Relay connected", "Mesh name reassigned: …"). The
- * agent burned tokens on internal telemetry and sometimes reasoned about it as
- * if it were user input.
- *
- * The filter is non-destructive: the entries stay in the session (Cockpit and
- * any other RPC client still read them off the stream), the LLM just never sees
- * them. Keyed on `display === false` rather than a customType allowlist, so any
- * pure-data event we add later is covered by construction. Events meant for the
- * human (`pi-tether:mesh-message`, `pi-tether:mesh-revoked`, …) set
- * `display: true` and pass through untouched.
- */
-function _isPureDataContextMessage(message: unknown): boolean {
-  if (typeof message !== "object" || message === null) return false;
-  const m = message as { role?: unknown; customType?: unknown; display?: unknown };
-  return m.role === "custom"
-    && typeof m.customType === "string"
-    && m.customType.startsWith("pi-tether:")
-    && m.display === false;
-}
-
-function _filterInternalMessagesFromContext<T>(messages: T[] | undefined): T[] {
-  return Array.isArray(messages)
-    ? messages.filter((message) =>
-        !_isReceivedImageContextMessage(message) && !_isPureDataContextMessage(message))
-    : [];
-}
-
-function _contentFromUserMessage(
-  msg: ClientUserMessage,
-): Parameters<ExtensionAPI["sendUserMessage"]>[0] {
-  return msg.images && msg.images.length > 0
-    ? [
-        ...msg.images.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mime })),
-        { type: "text" as const, text: msg.text },
-      ]
-    : msg.text;
-}
-
-function _echoUserMessage(msg: ClientUserMessage, forceSteer = false): void {
-  _broadcastToActive({
-    type: "user_message",
-    id: msg.id,
-    text: msg.text,
-    ...(msg.images && msg.images.length > 0 ? { images: msg.images } : {}),
-    ...(forceSteer || msg.streaming_behavior === "steer"
-      ? { streaming_behavior: "steer" as const }
-      : {}),
-  });
-}
-
-async function _deliverImageUserMessage(
-  sender: PlainPeerChannel,
-  msg: ClientUserMessage,
-  shouldSteer: boolean,
-): Promise<void> {
-  const previewDelivery: ReceivedImagePreviewDelivery =
-    shouldSteer || _currentTurnId !== null || _myRoomMeta?.working === true
-      ? "defer"
-      : "immediate";
-  const emitPreview = async () => {
-    try {
-      await _emitReceivedImagePreviews(msg, previewDelivery);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      console.error(`[pi-tether] failed emitting image preview id=${msg.id}: ${detail}`);
-    }
-  };
-  if (previewDelivery === "immediate") {
-    await emitPreview();
-  } else {
-    void emitPreview().finally(() => {
-      if (!_shouldDeferReceivedImagePreview()) _flushPendingReceivedImagePreviews();
-    });
-  }
-
-  const previousTurnId = _currentTurnId;
-  const seededTurnId = !shouldSteer || _currentTurnId === null;
-  if (seededTurnId) _currentTurnId = msg.id;
-
-  const wake = _wakeAgent(
-    _contentFromUserMessage(msg),
-    `app user_message id=${msg.id} (+${msg.images?.length ?? 0} image)`,
-    "steer",
-  );
-  if (!wake.ok) {
-    if (seededTurnId) _currentTurnId = previousTurnId;
-    sender.send({
-      type: "error",
-      code: "internal_error",
-      in_reply_to: msg.id,
-      message: `Agent rejected incoming message: ${wake.detail}`,
-    });
-    return;
-  }
-
-  if (shouldSteer) _trackPendingSteer(msg.id, msg.text);
-  _echoUserMessage(msg, shouldSteer);
-}
 
 // ── Cross-PC mesh wiring (plan/25 Wave B/C) ───────────────────────────────────
 
@@ -853,27 +457,6 @@ function _refreshFooter(ctx?: { ui?: { setStatus?: unknown; setTitle?: unknown }
 // replay). Cleared on _goIdle.
 let _sessionStartedAt: number | null = null;
 
-// Snapshot of agent messages, captured on every agent_end event. Used to
-// answer session_sync. Cleared on _goIdle.
-type BufferMsg = {
-  role: "user" | "assistant" | "toolResult" | string;
-  content?: unknown;
-  timestamp?: number;
-  toolCallId?: string;
-  toolName?: string;
-  isError?: boolean;
-  usage?: { input?: number; output?: number };
-  /** Plan/32: pre-compaction token count, set on the synthetic
-   *  `role:"compaction"` marker pushed in `session_compact`. */
-  tokensBefore?: number;
-};
-let _messageBuffer: BufferMsg[] = [];
-type PendingSteer = { id: string; text: string };
-let _pendingSteers: PendingSteer[] = [];
-let _lastConsumedSteerText: string | null = null;
-
-type AndroidQueuedItem = QueuedMessageItem & { editable: true };
-let _queuedItems: AndroidQueuedItem[] = [];
 
 type MeshEnvelope = { id: string; from: string; re: string | null; body: unknown };
 let _pendingMeshMessages: MeshEnvelope[] = [];
@@ -881,109 +464,7 @@ let _agentRunActive = false;
 let _agentRunGeneration = 0;
 let _meshDrainScheduled = false;
 
-function _queuedStateMessage(): ServerMessage {
-  const first = _queuedItems[0];
-  return {
-    type: "queued_message_state",
-    ...(first ? { id: first.id, text: first.text } : {}),
-    items: _queuedItems.map((item) => ({ ...item })),
-  };
-}
 
-function _sendQueuedState(sender: PlainPeerChannel): void {
-  sender.send(_queuedStateMessage());
-}
-
-function _broadcastQueuedState(): void {
-  _broadcastToActive(_queuedStateMessage());
-}
-
-function _resetQueuedItems({ broadcast = false }: { broadcast?: boolean } = {}): void {
-  _queuedItems = [];
-  if (broadcast) _broadcastQueuedState();
-}
-
-function _upsertQueuedItem(item: AndroidQueuedItem): void {
-  const index = _queuedItems.findIndex((existing) => existing.id === item.id);
-  if (index === -1) {
-    _queuedItems = [..._queuedItems, item];
-  } else {
-    _queuedItems = [
-      ..._queuedItems.slice(0, index),
-      item,
-      ..._queuedItems.slice(index + 1),
-    ];
-  }
-  _broadcastQueuedState();
-}
-
-function _clearQueuedItems(targetId?: string): void {
-  _queuedItems = targetId
-    ? _queuedItems.filter((item) => item.id !== targetId)
-    : [];
-  _broadcastQueuedState();
-}
-
-function _isBusyForQueueDrain(): boolean {
-  return _currentTurnId !== null || _myRoomMeta?.working === true;
-}
-
-function _normalizeSteerText(text: string): string {
-  return text.trim();
-}
-
-function _trackPendingSteer(id: string, text: string): void {
-  const key = _normalizeSteerText(text);
-  if (!key) return;
-  _pendingSteers.push({ id, text: key });
-}
-
-function _consumePendingSteerForStartedUser(text: string): string | null {
-  if (_pendingSteers.length === 0) return null;
-  const key = _normalizeSteerText(text);
-  const index = key ? _pendingSteers.findIndex((item) => item.text === key) : -1;
-  const [item] = _pendingSteers.splice(index >= 0 ? index : 0, 1);
-  return item?.id ?? null;
-}
-
-function _broadcastConsumedSteerForUserContent(content: unknown): void {
-  const text = _stringifyContent(content);
-  if (_lastConsumedSteerText === text) {
-    _lastConsumedSteerText = null;
-    return;
-  }
-  const id = _consumePendingSteerForStartedUser(text);
-  if (!id) return;
-  _lastConsumedSteerText = text;
-  _broadcastToActive({ type: "steer_consumed", id });
-}
-
-function _maybeDrainQueuedItem(): void {
-  if (_isBusyForQueueDrain()) return;
-  const item = _queuedItems.shift();
-  if (!item) return;
-  _broadcastQueuedState();
-
-  const previousTurnId = _currentTurnId;
-  _currentTurnId = item.id;
-  const msg: ClientUserMessage = { type: "user_message", id: item.id, text: item.text };
-  const wake = _wakeAgent(item.text, `queued app user_message id=${item.id}`, "steer");
-  if (!wake.ok) {
-    _currentTurnId = previousTurnId;
-    _queuedItems = [item, ..._queuedItems];
-    _broadcastQueuedState();
-    _broadcastToActive({
-      type: "error",
-      code: "internal_error",
-      in_reply_to: item.id,
-      message: `Agent rejected queued message: ${wake.detail}`,
-    });
-    return;
-  }
-  _echoUserMessage(msg, false);
-}
-
-/** Test-only override of the message buffer. */
 /**
  * Test-only: emulate what `/pi-tether` does on the returning-user path
  * (join the local mesh, then start the relay) without touching the FS for
@@ -1052,14 +533,6 @@ export function _getCachedPublicKeyForTest(): string | null {
     : null;
 }
 
-export function _setMessageBufferForTest(msgs: unknown[]): void {
-  _messageBuffer = msgs as BufferMsg[];
-}
-
-/** Test-only accessor: returns a defensive copy of the buffer. */
-export function _getMessageBufferForTest(): unknown[] {
-  return [..._messageBuffer];
-}
 
 /** Test-only override of session started timestamp. */
 export function _setSessionStartedAtForTest(ts: number | null): void {
@@ -1076,44 +549,11 @@ export function _getCurrentTurnIdForTest(): string | null {
   return _currentTurnId;
 }
 
-export function _getPendingSteerIdsForTest(text: string): string[] {
-  const key = _normalizeSteerText(text);
-  return _pendingSteers.filter((item) => item.text === key).map((item) => item.id);
-}
 
 /** Test-only: override the bound AgentSession so a spy can capture the
  *  content handed to `sendUserMessage` (plan/30 multimodal ingest). */
 export function _setPiForTest(pi: unknown): void {
   _pi = pi as typeof _pi;
-}
-
-/**
- * Persist a model change to the PROJECT settings (`<cwd>/.pi/settings.json`) so
- * a model picked from the app survives a Pi/daemon restart. `pi.setModel` only
- * sets the LIVE model — on the next restart a fresh session reads the saved
- * default and reverts (the reported bug). We write the PROJECT scope, NOT
- * global, deliberately: the SDK merges global←project with PROJECT winning
- * (`SettingsManager`), so a folder that already has a project default (every
- * created daemon does) would shadow a global write like the TUI's. Project
- * scope is also correct for a fleet — each daemon keeps its own model rather
- * than leaking one default globally.
- *
- * Read-merge-write + best-effort: preserves other keys and never throws (a
- * settings write must not fail the live model change, which already applied).
- */
-function _persistModelDefault(provider: string, modelId: string): void {
-  try {
-    const path = join(process.cwd(), ".pi", "settings.json");
-    let obj: Record<string, unknown> = {};
-    try {
-      const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
-      if (parsed && typeof parsed === "object") obj = parsed as Record<string, unknown>;
-    } catch { /* no existing/parseable file → start fresh */ }
-    obj["defaultProvider"] = provider;
-    obj["defaultModel"] = modelId;
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify(obj, null, 2));
-  } catch { /* best-effort — model change already applied live */ }
 }
 
 type ClientUserMessage = Extract<ClientMessage, { type: "user_message" }>;
@@ -1156,19 +596,6 @@ let _cwdLock: AcquiredLock | null = null;
 // registers under this name; the broker confirms it (and may bump it again under
 // a live race). Null until the lock is acquired.
 let _lockedName: string | null = null;
-
-// ── Session sync limit (mirror cache cap) ─────────────────────────────────────
-//
-// Configurable via PI_TETHER_SYNC_LIMIT env var (positive int, default 30).
-// Read on every session_sync so QA can `export PI_TETHER_SYNC_LIMIT=N` between
-// runs without restarting the extension. The value is also clamped against
-// the client-provided `limit` (server is authoritative).
-const SYNC_LIMIT_DEFAULT = 30;
-function _getSyncLimit(): number {
-  const raw = process.env["PI_TETHER_SYNC_LIMIT"];
-  const parsed = raw ? parseInt(raw, 10) : NaN;
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : SYNC_LIMIT_DEFAULT;
-}
 
 // ── Relay reconnect state ─────────────────────────────────────────────────────
 // Backoffs in ms: 1s, 2s, 5s, 10s, 30s, then stays at 30s.
@@ -1443,7 +870,7 @@ function _goIdle(byeReason?: import("./protocol/types.js").ByeReason): void {
   _stopAutoListener?.();
   _stopAutoListener = null;
 
-  if (_queuedItems.length > 0) _resetQueuedItems({ broadcast: true });
+  if (hasQueuedItems()) _resetQueuedItems({ broadcast: true });
 
   // Tear down every per-owner channel and clear the map.
   for (const ch of _activePeers.values()) {
@@ -1453,9 +880,8 @@ function _goIdle(byeReason?: import("./protocol/types.js").ByeReason): void {
   _thinkingCapablePeers.clear();
   _peerShort = "";
   _currentTurnId = null;
-  _pendingReceivedImagePreviews.length = 0;
-  _pendingSteers = [];
-  _lastConsumedSteerText = null;
+  clearPendingReceivedImagePreviews();
+  resetSteerState();
   _resetQueuedItems();
 
   // Invalidate async producers and bridge ownership before closing the host
@@ -1509,13 +935,12 @@ function _onRelayClose(closedRelay: RelayClient): void {
   for (const ch of _activePeers.values()) {
     try { ch.detach(); } catch { /* best-effort */ }
   }
-  if (_queuedItems.length > 0) _resetQueuedItems({ broadcast: true });
+  if (hasQueuedItems()) _resetQueuedItems({ broadcast: true });
   _activePeers.clear();
   _thinkingCapablePeers.clear();
   _peerShort = "";
   _currentTurnId = null;
-  _pendingSteers = [];
-  _lastConsumedSteerText = null;
+  resetSteerState();
   _resetQueuedItems();
 
   _relay = null;  // _relayUrl preserved for retry
@@ -2279,7 +1704,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
       _broadcastConsumedSteerForUserContent(m.content);
     }
     if (m.role === "user" || m.role === "assistant" || m.role === "toolResult") {
-      _messageBuffer.push(m as unknown as BufferMsg);
+      getMessageBuffer().push(m as unknown as BufferMsg);
     }
     // Forward a failed turn to connected owners. Without this the app just
     // hangs with no response when the provider errors (e.g. the TUI's
@@ -2306,7 +1731,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
       _currentTurnId = null;
     }
     _flushPendingReceivedImagePreviews();
-    _lastConsumedSteerText = null;
+    resetLastConsumedSteer();
     _maybeDrainQueuedItem();
 
     // agent_end listeners finish before pi-agent-core clears its active run.
@@ -2375,7 +1800,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
     // (2) Persist in history: the CompactionEntry never reaches _messageBuffer
     // via message_end (only user/assistant/toolResult), so push a synthetic
     // marker the mapper turns into a `compaction` event — survives session_sync.
-    _messageBuffer.push({ role: "compaction", content: summary, timestamp: ts, tokensBefore });
+    getMessageBuffer().push({ role: "compaction", content: summary, timestamp: ts, tokensBefore });
     // (1) Live result to every connected owner.
     _broadcastToActive({ type: "compaction", summary, tokens_before: tokensBefore, ts });
     // (3) Working ends.
@@ -4731,7 +4156,7 @@ function _handleSessionSync(
   // Plan/73: thinking events replay only for this sender if it declared the
   // capability (in this sync or an earlier one).
   const allEvents = _mapAgentMessagesToEvents(
-    _messageBuffer,
+    getMessageBuffer(),
     senderId !== null && _thinkingCapablePeers.has(senderId),
   );
   const slice = effectiveLimit > 0 ? allEvents.slice(-effectiveLimit) : [];
@@ -4782,9 +4207,8 @@ function _handleSessionSync(
  * a new session is global state, so every owner must see the reset.
  */
 function _resetSessionForNew(inReplyTo: string): void {
-  _messageBuffer = [];
-  _pendingSteers = [];
-  _lastConsumedSteerText = null;
+  resetMessageBuffer();
+  resetSteerState();
   _resetQueuedItems({ broadcast: true });
   _sessionStartedAt = Date.now();
   _broadcastToActive({
