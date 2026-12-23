@@ -30,7 +30,7 @@
  *   for integration tests.
  */
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
@@ -41,7 +41,6 @@ import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { type Ed25519Keypair } from "./pairing/crypto.js";
 import { buildQRUri, qrSession, renderQRAscii, clampPairTtlMs, TOKEN_TTL_MS } from "./pairing/qr.js";
 import {
-  addPeer,
   getOrCreateEd25519Keypair,
   KeyringUnavailableError,
   PairedIdentityMissingError,
@@ -49,20 +48,12 @@ import {
   removePeer,
   snapshotOwnerPubkeys,
   conditionalRemovePeer,
-  type PeerRecord,
 } from "./pairing/storage.js";
 import { MeshClient } from "./mesh/client.js";
-import {
-  canonicalizeEd25519PublicKey,
-  decodeEd25519PublicKey,
-  isStrictBase64,
-  publicKeyFingerprint,
-} from "./mesh/encoding.js";
 import { SelfRevoke } from "./mesh/self_revoke.js";
 import type { MeshTopologySnapshot } from "./mesh/siblings.js";
 import type {
   ClientMessage,
-  PairErrorCode,
   ServerMessage,
   SessionHistoryEvent,
   ThinkingLevel,
@@ -106,6 +97,25 @@ import {
   type BufferMsg,
 } from "./queue_state.js";
 import { _getSyncLimit, _persistModelDefault } from "./session_settings.js";
+import {
+  _activePeers,
+  _anyPeerActive,
+  _broadcastToActive,
+  _detachPeerChannel,
+  _getPeerShort,
+  _getSessionPeerCount,
+  _inspectPeerRecord,
+  _installAutoListener,
+  _revokeActiveOwnerRuntime,
+  _refreshSessionPeerCount,
+  _setPeerShort,
+  _setSessionPeerCount,
+  _thinkingCapablePeers,
+  initPeerLifecycle,
+  type InspectedPeerRecord,
+} from "./peer_lifecycle.js";
+// Test hooks live in the extracted modules but must stay importable here.
+export { _onPeerDisconnect } from "./peer_lifecycle.js";
 
 // Test hooks live in the extracted modules but must stay importable here.
 export {
@@ -195,31 +205,6 @@ let _lastRelayStatus: RelayConnectivity | null = null;
  *  and doesn't begin with "/" (which would route to the command parser). */
 export const CTRL_PREFIX = "\x00pi-tether-ctrl:";
 let _relayUrl: string | null = null;  // URL used by current _relay connection
-/**
- * Owners currently connected via the relay. Key = app peer pubkey (Ed25519,
- * base64 standard); value = the dedicated PlainPeerChannel routing messages
- * to/from that owner.
- *
- * Operational notes:
- *   - Adding/removing entries is exclusively in `_attachPeerChannel` and
- *     `_detachPeerChannel` (or `_goIdle` for the bulk teardown). Don't mutate
- *     directly elsewhere — those helpers keep the footer/log/state in sync.
- *   - `paired` UX state is `_activePeers.size > 0`. The footer and the
- *     `/pi-tether status` output both derive from this.
- */
-const _activePeers = new Map<string, PlainPeerChannel>();
-/**
- * Plan/73: app peer ids that declared `session_sync.thinking: true`.
- * `thinking_chunk` deltas and thinking history events go ONLY to these peers —
- * an old app would persist every unknown frame type as an error bubble, so
- * capability must be learned, not assumed. Grows on each declaring sync; cleared
- * with the peer (detach/idle/relay-close).
- * shortcut: capability learned at first session_sync, upgrade to pair-time
- * handshake if a turn ever runs before activation sync.
- */
-const _thinkingCapablePeers = new Set<string>();
-let _peerShort = "";  // shortid of the most recently attached peer (UX hint only)
-
 // ── Received-image pipeline (extracted to ./received_images.ts) ──────────────
 initReceivedImages({
   getPi: () => _pi,
@@ -238,6 +223,27 @@ initQueueState({
   wakeAgent: _wakeAgent,
   echoUserMessage: _echoUserMessage,
   stringifyContent: _stringifyContent,
+});
+initPeerLifecycle({
+  getState: () => _state,
+  isDisposed: () => _disposed,
+  getRelay: () => _relay,
+  getRelayLifecycleGeneration: () => _relayLifecycleGeneration,
+  isAgentRunActive: () => _agentRunActive,
+  setCurrentTurnId: (id) => { _currentTurnId = id; },
+  refreshFooter: (ctx) => _refreshFooter(ctx),
+  safeNotify: _safeNotify,
+  liveCtx: () => _liveCtx(),
+  getNoopCtx: () => _noopCtx,
+  routeClientMessageFrom: _routeClientMessageFrom,
+  getMyRoomId: () => _myRoomId,
+  getSessionStartedAt: () => _sessionStartedAt,
+  displayName: _displayName,
+  getLastCtx: () => _lastCtx,
+  getPi: () => _pi,
+  refreshPairingsCache: _refreshPairingsCache,
+  getSelfRevoke: () => _selfRevoke,
+  getSelfRevokeEpoch: () => _selfRevokeEpoch,
 });
 
 
@@ -258,7 +264,6 @@ let _currentThinking: ThinkingLevel | undefined = undefined;  // last-known thin
 // Pi is the leader; MeshNode re-attaches it across UDS failovers.
 let _meshNode: MeshNode | null = null;
 let _sessionName: string | null = null;
-let _sessionPeerCount = 0;
 // Invalidates an in-flight MeshNode.connect() before it can publish globally.
 let _meshJoinGeneration = 0;
 // Set true by `session_shutdown`. Connecting is async, so shutdown can land
@@ -288,25 +293,6 @@ function _refreshPairingsCache(): void {
       _refreshFooter();
     })
     .catch(() => { /* keep prior cached value */ });
-}
-
-/** Re-queries the broker for the authoritative peer list. The broker's map is
- *  the source of truth — incremental +1/-1 counters drift after failover, lost
- *  `peer_left` broadcasts (e.g., leader leaves), or any dropped event. Called
- *  on every `peer_joined`/`peer_left` and once on join. Fire-and-forget. */
-function _refreshSessionPeerCount(
-  peer: MeshNode,
-  ctx?: Pick<ExtensionContext, "ui"> | null,
-): void {
-  void peer.request("broker", { type: "list_peers" }, 2000)
-    .then((reply) => {
-      const peers = (reply.body as { peers?: string[] } | null)?.peers;
-      if (Array.isArray(peers)) {
-        _sessionPeerCount = peers.length;
-        _refreshFooter(ctx);
-      }
-    })
-    .catch(() => { /* older broker without list_peers — keep prior count */ });
 }
 
 /** Friendly model name for room_meta (plano 18). undefined when SDK has none yet. */
@@ -434,12 +420,12 @@ function _refreshFooter(ctx?: { ui?: { setStatus?: unknown; setTitle?: unknown }
   try {
     const state: FooterState = {
       session: _sessionName ?? undefined,
-      peerCount: _sessionPeerCount,
+      peerCount: _getSessionPeerCount(),
       relayOn: _state !== "idle",
       // `devicePaired` now reflects "any owner currently attached" — picks one
       // shortid representatively (multi-owner UX detail surfaces in the
       // `/pi-tether status` line, not the footer slot).
-      devicePaired: _anyPeerActive() ? _peerShort : undefined,
+      devicePaired: _anyPeerActive() ? _getPeerShort() : undefined,
       hasPairings: _hasGlobalPairings,
       agentName: _meshNode?.name(),
     };
@@ -650,61 +636,6 @@ export function _hasActivePeerForTest(appPeerIdStd: string): boolean {
 }
 
 
-// ── Multi-channel helpers ─────────────────────────────────────────────────────
-
-/**
- * Sends `msg` to every currently-attached owner channel. The default
- * dispatch for application-level events that are part of "the agent
- * session is doing X" (agent_chunk, tool_request, tool_result, agent_done,
- * user_input mirror, room_meta_update, etc.) — all paired devices see the
- * same stream.
- *
- * Per-request responses (e.g. `session_history` answering a specific
- * `session_sync` query, or `pair_ok` answering `pair_request`) must NOT
- * use this — they go to the sender channel directly.
- */
-function _broadcastToActive(
-  msg: ServerMessage,
-  only?: (appPeerId: string) => boolean,
-): void {
-  for (const [appPeerId, ch] of _activePeers) {
-    // Plan/73: `only` gates a broadcast to a capability subset (e.g.
-    // `_thinkingCapablePeers`) without duplicating the send loop.
-    if (only && !only(appPeerId)) continue;
-    try { ch.send(msg); } catch { /* best-effort per channel */ }
-  }
-}
-
-/** Returns true when at least one owner is attached. Derived `paired` UX. */
-function _anyPeerActive(): boolean {
-  return _activePeers.size > 0;
-}
-
-/**
- * Adds an owner's channel to `_activePeers`. Also updates the UX hint
- * `_peerShort` (last-attached shortid) so the footer + status can pick
- * a representative device when only one is connected.
- */
-function _attachPeerChannel(appPeerId: string, channel: PlainPeerChannel): void {
-  _activePeers.set(appPeerId, channel);
-  _peerShort = appPeerId.slice(0, 8);
-}
-
-/** Detaches a single owner's channel + removes it from the map. Used by
- *  `_onPeerDisconnect`, `_cmdRevoke`, and the SelfRevoke callback. */
-function _detachPeerChannel(appPeerId: string): void {
-  const ch = _activePeers.get(appPeerId);
-  if (!ch) return;
-  try { ch.detach(); } catch { /* best-effort */ }
-  _activePeers.delete(appPeerId);
-  _thinkingCapablePeers.delete(appPeerId);  // Plan/73: capability dies with the peer
-  if (_peerShort === appPeerId.slice(0, 8)) {
-    // Pick a different remaining peer for the UX hint, or clear when none.
-    const next = _activePeers.keys().next().value;
-    _peerShort = next ? next.slice(0, 8) : "";
-  }
-}
-
 // ── Display-name helpers ──────────────────────────────────────────────────────
 
 /**
@@ -730,112 +661,6 @@ function _displayName(cwd: string): string {
   if (_meshNode) return _meshNode.name();
   const local = loadLocalConfig(cwd);
   return local.agent_name || defaultAgentName(cwd);
-}
-
-// ── Peer lookup helpers ───────────────────────────────────────────────────────
-
-interface InspectedPeerRecord {
-  readonly record: PeerRecord;
-  readonly rawHandle: string;
-  readonly runtimeKey: string | null;
-}
-
-function _rawOwnerFingerprint(rawValue: unknown): string {
-  let fingerprintInput: string;
-  if (typeof rawValue === "string") {
-    fingerprintInput = rawValue;
-  } else {
-    try {
-      const serialized = JSON.stringify(rawValue);
-      const type = rawValue === null ? "null" : typeof rawValue;
-      fingerprintInput = `${type}:${serialized ?? ""}`;
-    } catch {
-      fingerprintInput = `${typeof rawValue}:unserializable`;
-    }
-  }
-  return createHash("sha256")
-    .update(fingerprintInput, "utf8")
-    .digest("hex")
-    .slice(0, 8);
-}
-
-function _runtimeOwnerFingerprint(runtimeKey: string): string {
-  try {
-    return publicKeyFingerprint(
-      decodeEd25519PublicKey(runtimeKey, "Owner runtime key"),
-    );
-  } catch {
-    // Relay authentication guarantees canonical keys in production. This
-    // fallback keeps diagnostics metadata-only at defensive/test boundaries.
-    return _rawOwnerFingerprint(runtimeKey);
-  }
-}
-
-function _inspectPeerRecord(record: unknown): InspectedPeerRecord | null {
-  if (!record || typeof record !== "object") {
-    const fingerprint = _rawOwnerFingerprint(record);
-    console.warn(`[pi-tether] event=invalid_owner_record owner_fp=${fingerprint}`);
-    return null;
-  }
-
-  const candidate = record as Partial<Record<keyof PeerRecord, unknown>>;
-  const rawHandle = candidate.remote_epk;
-  if (typeof rawHandle !== "string") {
-    const fingerprint = _rawOwnerFingerprint(rawHandle);
-    console.warn(`[pi-tether] event=invalid_owner_record owner_fp=${fingerprint}`);
-    return null;
-  }
-
-  const safeRecord: PeerRecord = {
-    name: typeof candidate.name === "string" ? candidate.name : "Unknown Owner",
-    remote_epk: rawHandle,
-    paired_at: typeof candidate.paired_at === "string" ? candidate.paired_at : "",
-  };
-  try {
-    const runtimeKey = canonicalizeEd25519PublicKey(
-      rawHandle,
-      "stored Owner public key",
-    );
-    return { record: safeRecord, rawHandle, runtimeKey };
-  } catch {
-    const fingerprint = _rawOwnerFingerprint(rawHandle);
-    console.warn(`[pi-tether] event=invalid_owner_record owner_fp=${fingerprint}`);
-    return { record: safeRecord, rawHandle, runtimeKey: null };
-  }
-}
-
-function _reportRevocationByFingerprint(canonicalOwnerPubkey: string): void {
-  const fingerprint = _runtimeOwnerFingerprint(canonicalOwnerPubkey);
-  _pi?.sendMessage({
-    customType: "pi-tether:mesh-revoked",
-    content:
-      `🔒 Revoked by Owner ${fingerprint}…\n\n` +
-      `The mobile app for this Owner removed this PC from the mesh. ` +
-      `Re-pair via /pi-tether pair if this was unexpected.`,
-    display: true,
-  });
-}
-
-function _revokeActiveOwnerRuntime(canonicalOwnerPubkey: string): void {
-  if (!_activePeers.has(canonicalOwnerPubkey)) return;
-  _refreshPairingsCache();
-  _detachPeerChannel(canonicalOwnerPubkey);
-  _refreshFooter();
-  _reportRevocationByFingerprint(canonicalOwnerPubkey);
-}
-
-async function _findKnownPeer(appPeerIdStd: string): Promise<PeerRecord | null> {
-  let runtimeKey: string;
-  try {
-    runtimeKey = canonicalizeEd25519PublicKey(appPeerIdStd, "Relay Owner key");
-  } catch {
-    return null;
-  }
-  for (const record of await listPeers()) {
-    const inspected = _inspectPeerRecord(record);
-    if (inspected?.runtimeKey === runtimeKey) return inspected.record;
-  }
-  return null;
 }
 
 // ── Transition helpers ────────────────────────────────────────────────────────
@@ -878,7 +703,7 @@ function _goIdle(byeReason?: import("./protocol/types.js").ByeReason): void {
   }
   _activePeers.clear();
   _thinkingCapablePeers.clear();
-  _peerShort = "";
+  _setPeerShort("");
   _currentTurnId = null;
   clearPendingReceivedImagePreviews();
   resetSteerState();
@@ -938,7 +763,7 @@ function _onRelayClose(closedRelay: RelayClient): void {
   if (hasQueuedItems()) _resetQueuedItems({ broadcast: true });
   _activePeers.clear();
   _thinkingCapablePeers.clear();
-  _peerShort = "";
+  _setPeerShort("");
   _currentTurnId = null;
   resetSteerState();
   _resetQueuedItems();
@@ -1199,294 +1024,6 @@ async function _renameAgent(newName: string): Promise<void> {
       ? `Mesh name: ${assigned}`
       : `Mesh name reassigned: "${newName}" → "${assigned}" (collision)`,
     details: { requested: newName, assigned, changed: assigned !== newName },
-    display: false,
-  });
-}
-
-/**
- * Per-owner disconnect callback. Fires when one specific owner's channel
- * detaches (e.g. relay told us the peer is gone). Other owners' channels
- * keep running — relay stays "started".
- *
- * Exported so tests can trigger the disconnect path for a specific peer.
- *
- * Backward-compat: a no-arg call (legacy tests / pre-W2D callers) falls
- * back to detaching the most recently attached peer, mirroring the old
- * singleton semantics.
- */
-export function _onPeerDisconnect(appPeerId?: string): void {
-  if (_state === "idle") return;
-  const target = appPeerId ?? [..._activePeers.keys()].pop();
-  if (!target) return;
-  if (!_activePeers.has(target)) return;
-
-  _detachPeerChannel(target);
-  if (_anyPeerActive()) {
-    // Other owners still attached — keep _currentTurnId so they continue
-    // seeing the in-flight agent stream.
-    _refreshFooter();
-    return;
-  }
-
-  // No owner left. Keep the turn id while the agent run is still active —
-  // a mid-turn flap (last owner offline → reconnect) must not suppress the
-  // rest of the turn's live stream (message_update/agent_end gate on
-  // _currentTurnId). Chunks produced during the offline gap are
-  // intentionally NOT replayed live — the history resync on chat-activate
-  // covers them. When no run is active, clear so the next pair_request
-  // starts cleanly (agent_end nulls it at turn end; seeding at prompt time
-  // covers a stale id from a run that ended while detached).
-  if (!_agentRunActive) _currentTurnId = null;
-  _refreshFooter();
-  _safeNotify("[pi-tether] All app peers disconnected, listening for reconnect", "info");
-  // Auto-listener stays up — same listener catches the reconnect on any peer.
-}
-
-/**
- * Attaches a new owner channel to the multi-owner set. Replaces the
- * pre-W2D singleton `_promoteToPaired` which set `_state = "paired"` and
- * a single `_peerChannel`. The relay state remains `started`; pairing
- * status is derived from `_activePeers.size`.
- *
- * Idempotent for the same `appPeerId` (re-attaching tears down the prior
- * channel and installs a fresh one — covers reconnect from the same
- * device without leaking listeners).
- */
-function _attachOwner(
-  relay: RelayClient,
-  appPeerId: string,
-  peerName: string,
-  firstInner?: ClientMessage,
-): PlainPeerChannel {
-  const peerShort = appPeerId.slice(0, 8);
-
-  // Drop any stale channel for this owner before re-attaching.
-  if (_activePeers.has(appPeerId)) _detachPeerChannel(appPeerId);
-
-  // Prefer always-fresh session_start ctx for async relay routing — `_lastCtx`
-  // is a captured command ctx that goes stale after session replacement (#55).
-  const channel = new PlainPeerChannel(
-    relay,
-    appPeerId,
-    _myRoomId ?? undefined,
-    (msg) => _routeClientMessageFrom(channel, msg, (_liveCtx() as typeof _noopCtx) ?? _noopCtx),
-    () => _onPeerDisconnect(appPeerId),
-  );
-
-  _attachPeerChannel(appPeerId, channel);
-  _refreshFooter();
-
-  _safeNotify(
-    `[pi-tether] Owner attached: peer=${peerShort}, name=${peerName} ` +
-    `(${_activePeers.size} active)`,
-    "info",
-  );
-
-  if (firstInner) {
-    // The PlainPeerChannel listener fired on the same line that triggered
-    // attachment in some flows; we route explicitly here too to ensure the
-    // inner reaches the handler exactly once.
-    void firstInner;
-  }
-  return channel;
-}
-
-// ── Auto-listener ─────────────────────────────────────────────────────────────
-//
-// Installed while in 'started' state. Decodes the outer envelope as
-// base64(JSON) and dispatches per sender peer_id:
-//   • Sender already in `_activePeers` → ignored here (the per-owner
-//     PlainPeerChannel listens on the same relay event and handles its own
-//     traffic via its `remotePeerId` filter)
-//   • `pair_request` from a new peer → validate token, persist peer, send
-//     pair_ok/pair_error, attach a new channel
-//   • Non-pair message from a known peer (peers.json) without an active
-//     channel yet → attach + route the inner (reconnect path)
-//   • Anything else (unknown peer + non-pair) → emit `error: unknown_peer`
-
-function _installAutoListener(relay: RelayClient): () => void {
-  const listenerGeneration = _relayLifecycleGeneration;
-  const hasListenerAuthority = (): boolean =>
-    !_disposed &&
-    _state === "started" &&
-    _relay === relay &&
-    _relayLifecycleGeneration === listenerGeneration;
-  const onMsg = async (line: string) => {
-    let outer: { peer?: string; ct?: string };
-    try { outer = JSON.parse(line) as { peer?: string; ct?: string }; }
-    catch { return; }
-
-    if (!outer.peer || !outer.ct) return;
-
-    if (!hasListenerAuthority()) return;
-    // Already-attached owners: their PlainPeerChannel handles routing.
-    if (_activePeers.has(outer.peer)) return;
-
-    // Decode inner envelope (base64 JSON)
-    let inner: ClientMessage;
-    try {
-      const plaintext = Buffer.from(outer.ct, "base64").toString("utf8");
-      const parsed = JSON.parse(plaintext) as unknown;
-      if (
-        !parsed ||
-        typeof parsed !== "object" ||
-        typeof (parsed as Record<string, unknown>).type !== "string"
-      ) return;
-      inner = parsed as ClientMessage;
-    } catch { return; }
-
-    const appPeerId = outer.peer;
-
-    if (inner.type === "pair_request") {
-      await _handlePairRequest(relay, appPeerId, inner, hasListenerAuthority);
-      return;
-    }
-
-    // Reconnect path: known peer (peers.json) without an active channel
-    // sends a non-pair message → attach + route through the new channel.
-    // See pairing.md §Reconexão.
-    const known = await _findKnownPeer(appPeerId);
-    if (!hasListenerAuthority()) return;
-    if (known) {
-      const channel = _attachOwner(relay, appPeerId, known.name);
-      // The PlainPeerChannel listener for this owner won't have seen the
-      // line that triggered the attach (we already consumed it); route
-      // it explicitly via the new channel so the sender gets a reply.
-      // Use _liveCtx (session_start-fresh) — not bare _lastCtx (#55).
-      _routeClientMessageFrom(channel, inner, (_liveCtx() as typeof _noopCtx) ?? _noopCtx);
-      return;
-    }
-
-    // Unknown peer with non-pair_request inner — signal so the app can react
-    // (peer was revoked / never paired). pair_request from unknown peer was
-    // already handled above as a legitimate path. We never log inner contents,
-    // only inner.type.
-    const errReply: ServerMessage = {
-      type: "error",
-      code: "unknown_peer",
-      message: "Peer not paired — re-scan QR",
-    };
-    const errCt = Buffer.from(JSON.stringify(errReply)).toString("base64");
-    relay.send(JSON.stringify({ peer: appPeerId, ct: errCt }));
-  };
-
-  relay.on("message", onMsg);
-  return () => relay.off("message", onMsg);
-}
-
-/**
- * Plan/27 Wave A: lazily resolve the pi-extension package version from
- * disk so the `pair_ok.harness.version` field reflects what's actually
- * shipped. The lookup is best-effort — a parse failure (or running this
- * file out-of-tree) falls back to "0.0.0" which is still semver-valid
- * and the app tolerates it. Cached at module load.
- */
-function _readExtensionVersion(): string {
-  try {
-    const here = fileURLToPath(import.meta.url);
-    // dist/index.js → ../package.json. src/index.ts under tsx → also one level up.
-    const pkgPath = join(here, "..", "..", "package.json");
-    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string };
-    return typeof pkg.version === "string" ? pkg.version : "0.0.0";
-  } catch {
-    return "0.0.0";
-  }
-}
-const _HARNESS = {
-  name: "Pi coding agent",
-  version: _readExtensionVersion(),
-} as const;
-const _HOSTNAME = hostname();
-
-async function _handlePairRequest(
-  relay: RelayClient,
-  appPeerId: string,
-  inner: Extract<ClientMessage, { type: "pair_request" }>,
-  hasListenerAuthority: () => boolean,
-): Promise<void> {
-  const sendInner = (msg: ServerMessage) => {
-    const ct = Buffer.from(JSON.stringify(msg)).toString("base64");
-    relay.send(JSON.stringify({ peer: appPeerId, ct }));
-  };
-
-  const sendError = (code: PairErrorCode, message: string) => {
-    sendInner({ type: "pair_error", in_reply_to: inner.id, code, message });
-  };
-
-  const status = qrSession.consumeToken(inner.token);
-  if (status !== "ok") {
-    const code: PairErrorCode =
-      status === "expired"  ? "token_expired"
-      : status === "consumed" ? "token_consumed"
-      : "token_unknown";
-    const msg =
-      code === "token_expired"  ? "Ephemeral token expired. Generate a new QR with /pi-tether pair."
-      : code === "token_consumed" ? "Token already consumed by another pair_request."
-      : "Token was not issued by this Pi.";
-    sendError(code, msg);
-    return;
-  }
-
-  // A delayed signed revoke must lose authority before the same-process
-  // re-pair enters storage; the replacement owns a fresh token snapshot.
-  const producer = _selfRevoke;
-  const producerEpoch = _selfRevokeEpoch;
-  producer?.invalidateStorageAuthority();
-  const pairedAt = new Date().toISOString();
-  try {
-    await addPeer({
-      name: inner.device_name,
-      remote_epk: appPeerId,
-      paired_at: pairedAt,
-    });
-    if (!hasListenerAuthority()) return;
-    _refreshPairingsCache();
-    if (producer && _selfRevoke === producer && _selfRevokeEpoch === producerEpoch) {
-      void producer.requestFreshCheck().catch(() => {
-        // The regular cadence retries; pairing itself already succeeded.
-      });
-    }
-  } catch (err) {
-    if (!hasListenerAuthority()) return;
-    sendError("internal_error", `Failed to persist peer: ${String(err)}`);
-    return;
-  }
-
-  const cwd = _lastCtx && "cwd" in _lastCtx
-    ? (_lastCtx as ExtensionCommandContext).cwd
-    : process.cwd();
-  // Prefer the user-configured agent_name (with broker suffix when on the
-  // mesh) over the legacy parent/folder path — matches what the user sees
-  // in the terminal title and in /pi-tether status.
-  const sessionName = _displayName(cwd);
-
-  _attachOwner(relay, appPeerId, inner.device_name);
-
-  sendInner({
-    type: "pair_ok",
-    in_reply_to: inner.id,
-    session_name: sessionName,
-    session_started_at: _sessionStartedAt ?? Date.now(),
-    // App uses this to address subsequent inner messages to the right room
-    // when this Pi runs alongside others with the same epk. Defensive fallback
-    // to roomIdFor(cwd, name) covers the edge case where pair_request lands
-    // before _cmdStart could set _myRoomId (shouldn't happen in practice) —
-    // and stays plan/41-consistent (same (cwd, name) derivation as the announce).
-    room_id: _myRoomId ?? roomIdFor(cwd, sessionName),
-    // Plan/27 Wave A — surface the host coding-agent identity + machine
-    // hostname so the app can render a meaningful device row (and tell
-    // two PCs apart even when nicknames collide).
-    harness: _HARNESS,
-    hostname: _HOSTNAME,
-  });
-
-  // Notify local RPC clients (e.g. Cockpit) that pairing completed, so they can
-  // close the QR screen and show the new device. Pure data event (display:false)
-  // — still emitted to the RPC stdout via the session stream.
-  _pi?.sendMessage({
-    customType: "pi-tether:paired",
-    content: `Paired with ${inner.device_name}`,
-    details: { name: inner.device_name, peerId: appPeerId, pairedAt },
     display: false,
   });
 }
@@ -1947,7 +1484,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
     const meshNode = _meshNode;
     _meshNode = null;
     _sessionName = null;
-    _sessionPeerCount = 0;
+    _setSessionPeerCount(0);
     let meshClose: Promise<void> | null = null;
     try { meshClose = meshNode?.close() ?? null; } catch { /* best-effort */ }
 
@@ -2099,7 +1636,7 @@ function _cmdStatus(ctx: Pick<ExtensionContext, "ui">): void {
   let meshLine: string;
   if (_meshNode) {
     const name = _meshNode.name();
-    meshLine = `🟢 Local mesh: connected as "${name}" (${_sessionPeerCount} peer${_sessionPeerCount === 1 ? "" : "s"})`;
+    meshLine = `🟢 Local mesh: connected as "${name}" (${_getSessionPeerCount()} peer${_getSessionPeerCount() === 1 ? "" : "s"})`;
   } else {
     meshLine = "⚪ Local mesh: not connected";
   }
@@ -2480,7 +2017,7 @@ async function _cmdStart(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<voi
 
   _relay = relay;
   _relayUrl = relayUrl;
-  _peerShort = myShort;
+  _setPeerShort(myShort);
   _myRoomId = roomId;
   _state = "started";
   // Set _sessionStartedAt ONLY on first /pi-tether start since process boot.
@@ -2708,7 +2245,7 @@ async function _cmdStop(ctx: Pick<ExtensionContext, "ui">): Promise<void> {
   const meshNode = _meshNode;
   _meshNode = null;
   _sessionName = null;
-  _sessionPeerCount = 0;
+  _setSessionPeerCount(0);
   let meshClose: Promise<void> | null = null;
   try { meshClose = meshNode?.close() ?? null; } catch { /* best-effort */ }
   try { await meshClose; } catch { /* best-effort */ }
@@ -3778,7 +3315,7 @@ async function _cmdJoin(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<void
     }
     _meshNode = peer;
     _sessionName = sessionName;
-    _sessionPeerCount = 1;  // optimistic — overwritten by list_peers below
+    _setSessionPeerCount(1);  // optimistic — overwritten by list_peers below
     // Broker broadcasts `peer_joined` only to existing peers when a new one
     // arrives — the newcomer doesn't get retroactive joined events. Ask the
     // broker for the live peer list to seed the count correctly on join.
