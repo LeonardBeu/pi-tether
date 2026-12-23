@@ -56,9 +56,10 @@ fn first_question_text(frame: &serde_json::Value) -> Option<String> {
 ///
 /// Notify policy (owner's choice, 2026-12-23): exactly two event kinds push —
 /// the turn ending (`agent_done`) and the agent asking a question
-/// (`extension_ui_request` with a `select`/`confirm` dialog). Per-tool-result
-/// and per-message pushes proved too noisy, so every other frame type —
-/// including unknown ones — stays silent.
+/// (`extension_ui_request` with an interactive dialog method: `select`,
+/// `confirm`, `input`, or `editor`; `notify` is a status update and stays
+/// silent). Per-tool-result and per-message pushes proved too noisy, so every
+/// other frame type — including unknown ones — stays silent.
 pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
     let decoded = B64.decode(ct).ok()?;
     // Undecodable base64 or non-JSON payload → silent.
@@ -66,7 +67,7 @@ pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
     let ct_name = frame.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
     let body = match ct_name {
         "extension_ui_request" => match frame.get("method").and_then(serde_json::Value::as_str) {
-            Some("select") | Some("confirm") => {
+            Some("select") | Some("confirm") | Some("input") | Some("editor") => {
                 let fallback = first_question_text(&frame);
                 frame
                     .get("title")
@@ -222,6 +223,35 @@ mod tests {
             "method": "toast",
         })).unwrap());
         assert!(should_notify("p1", &ct).is_none());
+    }
+
+    /// The other interactive dialog methods (input, editor) are questions too;
+    /// the `notify` method is a status update and stays silent.
+    #[test]
+    fn input_and_editor_methods_notify_but_notify_method_does_not() {
+        let input = notify(serde_json::json!({
+            "type": "extension_ui_request",
+            "method": "input",
+            "title": "Name this session",
+        }));
+        assert_eq!(input.body, "Name this session");
+
+        let editor = notify(serde_json::json!({
+            "type": "extension_ui_request",
+            "method": "editor",
+            "title": "Edit the draft",
+        }));
+        assert_eq!(editor.body, "Edit the draft");
+
+        let resolved = B64.encode(serde_json::to_vec(&serde_json::json!({
+            "type": "extension_ui_request",
+            "method": "notify",
+            "message": "Clarification resolved.",
+        })).unwrap());
+        assert!(
+            should_notify("p1", &resolved).is_none(),
+            "notify method must stay silent"
+        );
     }
 
     /// Assistant text and echoed user input no longer push either — the
