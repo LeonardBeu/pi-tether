@@ -102,8 +102,6 @@ import {
   _anyPeerActive,
   _broadcastToActive,
   _detachPeerChannel,
-  _getPeerShort,
-  _getSessionPeerCount,
   _inspectPeerRecord,
   _installAutoListener,
   _revokeActiveOwnerRuntime,
@@ -135,6 +133,7 @@ import {
   _cmdUninstall,
   initCommands,
 } from "./commands.js";
+import { _liveCtx, _ctxUi, _safeNotify, _refreshFooter, initUiFooter } from "./ui_footer.js";
 // Test hooks live in the extracted modules but must stay importable here.
 export { _onPeerDisconnect } from "./peer_lifecycle.js";
 
@@ -173,7 +172,6 @@ import {
   saveLocalConfig,
 } from "./session/local_config.js";
 import { runSetupWizard, type WizardUI } from "./session/setup_wizard.js";
-import { updateFooter, type FooterState } from "./ui/footer.js";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdirSync, copyFileSync, existsSync, unlinkSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
@@ -268,6 +266,14 @@ initCommands({
   getRelayUrl: () => _relayUrl,
   getMeshNode: () => _meshNode,
   hasGlobalPairings: () => _hasGlobalPairings,
+});
+initUiFooter({
+  getSessionName: () => _sessionName,
+  getState: () => _state,
+  hasGlobalPairings: () => _hasGlobalPairings,
+  getMeshNode: () => _meshNode,
+  getLastCtx: () => _lastCtx,
+  getLastEventCtx: () => _lastEventCtx,
 });
 
 
@@ -381,85 +387,6 @@ function _attachBridgeIfReady(): void {
   void _meshNode
     .attachBridge({ relay: _relay, relayUrl: _relayUrl, keypair: _cachedEd25519 })
     .catch(() => { /* best-effort — UDS mesh works regardless */ });
-}
-
-/**
- * Prefer an explicit ctx, then the always-fresh session_start ctx, then the
- * last command ctx. Relay/async paths must not rely on `_lastCtx` alone —
- * the SDK marks captured command ctxs stale after session replacement.
- * @see https://github.com/jacobaraujo7/pi_tether/issues/55
- */
-function _liveCtx(
-  preferred?: { ui?: unknown } | null,
-): { ui?: unknown } | null {
-  return preferred ?? _lastEventCtx ?? _lastCtx ?? null;
-}
-
-/**
- * Read `ctx.ui` without letting a stale-ctx getter become an uncaughtException.
- * Optional chaining does NOT protect against a throwing getter.
- */
-function _ctxUi(preferred?: { ui?: unknown } | null): {
-  setStatus?: (k: string, v: string | undefined) => void;
-  setTitle?: (t: string) => void;
-  notify?: (message: string, level?: string) => void;
-} | null {
-  const target = _liveCtx(preferred);
-  if (!target) return null;
-  try {
-    return (target.ui as {
-      setStatus?: (k: string, v: string | undefined) => void;
-      setTitle?: (t: string) => void;
-      notify?: (message: string, level?: string) => void;
-    } | null | undefined) ?? null;
-  } catch {
-    // Stale after newSession/fork/switchSession/reload — caller no-ops.
-    return null;
-  }
-}
-
-/** Best-effort TUI notify; never throws (relay reconnect must not crash pi). */
-function _safeNotify(message: string, level: "info" | "warning" | "error" = "info"): void {
-  try {
-    const ui = _ctxUi();
-    if (ui && typeof ui.notify === "function") ui.notify(message, level);
-  } catch {
-    /* never let notify take down the process */
-  }
-}
-
-/** Refreshes the Pi TUI footer slots from current module state. Safe no-op when ctx lacks ui. */
-function _refreshFooter(ctx?: { ui?: { setStatus?: unknown; setTitle?: unknown } } | null): void {
-  // Prefer live session_start ctx over capturable-stale command ctx (issue #55).
-  let ui: {
-    setStatus?: (k: string, v: string | undefined) => void;
-    setTitle?: (t: string) => void;
-  } | null;
-  try {
-    ui = _ctxUi(ctx);
-  } catch {
-    return;
-  }
-  if (!ui || typeof ui.setStatus !== "function" || typeof ui.setTitle !== "function") return;
-  try {
-    const state: FooterState = {
-      session: _sessionName ?? undefined,
-      peerCount: _getSessionPeerCount(),
-      relayOn: _state !== "idle",
-      // `devicePaired` now reflects "any owner currently attached" — picks one
-      // shortid representatively (multi-owner UX detail surfaces in the
-      // `/pi-tether status` line, not the footer slot).
-      devicePaired: _anyPeerActive() ? _getPeerShort() : undefined,
-      hasPairings: _hasGlobalPairings,
-      agentName: _meshNode?.name(),
-    };
-    updateFooter(
-      { ui: { setStatus: ui.setStatus.bind(ui), setTitle: ui.setTitle.bind(ui) } },
-      state,
-    );
-  } catch {
-    // setStatus/setTitle can also throw if the runner went stale mid-call.
-  }
 }
 
 // Epoch ms when the state machine entered 'started' (last /pi-tether start).
