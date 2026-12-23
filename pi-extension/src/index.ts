@@ -89,6 +89,29 @@ import {
   clearPendingReceivedImagePreviews,
   initReceivedImages,
 } from "./received_images.js";
+import {
+  _broadcastConsumedSteerForUserContent,
+  _clearQueuedItems,
+  _maybeDrainQueuedItem,
+  _resetQueuedItems,
+  _sendQueuedState,
+  _trackPendingSteer,
+  _upsertQueuedItem,
+  getMessageBuffer,
+  hasQueuedItems,
+  initQueueState,
+  resetLastConsumedSteer,
+  resetMessageBuffer,
+  resetSteerState,
+  type BufferMsg,
+} from "./queue_state.js";
+
+// Test hooks live in the extracted modules but must stay importable here.
+export {
+  _getPendingSteerIdsForTest,
+  _getMessageBufferForTest,
+  _setMessageBufferForTest,
+} from "./queue_state.js";
 import { registerAgentTools } from "./session/tools.js";
 import { formatPeerInventory } from "./session/peer_inventory.js";
 import { MeshNode } from "./session/mesh_node.js";
@@ -205,6 +228,15 @@ initReceivedImages({
   broadcastToActive: (msg) => _broadcastToActive(msg),
   wakeAgent: _wakeAgent,
   trackPendingSteer: _trackPendingSteer,
+});
+initQueueState({
+  isBusy: () => _currentTurnId !== null || _myRoomMeta?.working === true,
+  getCurrentTurnId: () => _currentTurnId,
+  setCurrentTurnId: (id) => { _currentTurnId = id; },
+  broadcastToActive: (msg) => _broadcastToActive(msg),
+  wakeAgent: _wakeAgent,
+  echoUserMessage: _echoUserMessage,
+  stringifyContent: _stringifyContent,
 });
 
 
@@ -424,27 +456,6 @@ function _refreshFooter(ctx?: { ui?: { setStatus?: unknown; setTitle?: unknown }
 // replay). Cleared on _goIdle.
 let _sessionStartedAt: number | null = null;
 
-// Snapshot of agent messages, captured on every agent_end event. Used to
-// answer session_sync. Cleared on _goIdle.
-type BufferMsg = {
-  role: "user" | "assistant" | "toolResult" | string;
-  content?: unknown;
-  timestamp?: number;
-  toolCallId?: string;
-  toolName?: string;
-  isError?: boolean;
-  usage?: { input?: number; output?: number };
-  /** Plan/32: pre-compaction token count, set on the synthetic
-   *  `role:"compaction"` marker pushed in `session_compact`. */
-  tokensBefore?: number;
-};
-let _messageBuffer: BufferMsg[] = [];
-type PendingSteer = { id: string; text: string };
-let _pendingSteers: PendingSteer[] = [];
-let _lastConsumedSteerText: string | null = null;
-
-type AndroidQueuedItem = QueuedMessageItem & { editable: true };
-let _queuedItems: AndroidQueuedItem[] = [];
 
 type MeshEnvelope = { id: string; from: string; re: string | null; body: unknown };
 let _pendingMeshMessages: MeshEnvelope[] = [];
@@ -452,109 +463,7 @@ let _agentRunActive = false;
 let _agentRunGeneration = 0;
 let _meshDrainScheduled = false;
 
-function _queuedStateMessage(): ServerMessage {
-  const first = _queuedItems[0];
-  return {
-    type: "queued_message_state",
-    ...(first ? { id: first.id, text: first.text } : {}),
-    items: _queuedItems.map((item) => ({ ...item })),
-  };
-}
 
-function _sendQueuedState(sender: PlainPeerChannel): void {
-  sender.send(_queuedStateMessage());
-}
-
-function _broadcastQueuedState(): void {
-  _broadcastToActive(_queuedStateMessage());
-}
-
-function _resetQueuedItems({ broadcast = false }: { broadcast?: boolean } = {}): void {
-  _queuedItems = [];
-  if (broadcast) _broadcastQueuedState();
-}
-
-function _upsertQueuedItem(item: AndroidQueuedItem): void {
-  const index = _queuedItems.findIndex((existing) => existing.id === item.id);
-  if (index === -1) {
-    _queuedItems = [..._queuedItems, item];
-  } else {
-    _queuedItems = [
-      ..._queuedItems.slice(0, index),
-      item,
-      ..._queuedItems.slice(index + 1),
-    ];
-  }
-  _broadcastQueuedState();
-}
-
-function _clearQueuedItems(targetId?: string): void {
-  _queuedItems = targetId
-    ? _queuedItems.filter((item) => item.id !== targetId)
-    : [];
-  _broadcastQueuedState();
-}
-
-function _isBusyForQueueDrain(): boolean {
-  return _currentTurnId !== null || _myRoomMeta?.working === true;
-}
-
-function _normalizeSteerText(text: string): string {
-  return text.trim();
-}
-
-function _trackPendingSteer(id: string, text: string): void {
-  const key = _normalizeSteerText(text);
-  if (!key) return;
-  _pendingSteers.push({ id, text: key });
-}
-
-function _consumePendingSteerForStartedUser(text: string): string | null {
-  if (_pendingSteers.length === 0) return null;
-  const key = _normalizeSteerText(text);
-  const index = key ? _pendingSteers.findIndex((item) => item.text === key) : -1;
-  const [item] = _pendingSteers.splice(index >= 0 ? index : 0, 1);
-  return item?.id ?? null;
-}
-
-function _broadcastConsumedSteerForUserContent(content: unknown): void {
-  const text = _stringifyContent(content);
-  if (_lastConsumedSteerText === text) {
-    _lastConsumedSteerText = null;
-    return;
-  }
-  const id = _consumePendingSteerForStartedUser(text);
-  if (!id) return;
-  _lastConsumedSteerText = text;
-  _broadcastToActive({ type: "steer_consumed", id });
-}
-
-function _maybeDrainQueuedItem(): void {
-  if (_isBusyForQueueDrain()) return;
-  const item = _queuedItems.shift();
-  if (!item) return;
-  _broadcastQueuedState();
-
-  const previousTurnId = _currentTurnId;
-  _currentTurnId = item.id;
-  const msg: ClientUserMessage = { type: "user_message", id: item.id, text: item.text };
-  const wake = _wakeAgent(item.text, `queued app user_message id=${item.id}`, "steer");
-  if (!wake.ok) {
-    _currentTurnId = previousTurnId;
-    _queuedItems = [item, ..._queuedItems];
-    _broadcastQueuedState();
-    _broadcastToActive({
-      type: "error",
-      code: "internal_error",
-      in_reply_to: item.id,
-      message: `Agent rejected queued message: ${wake.detail}`,
-    });
-    return;
-  }
-  _echoUserMessage(msg, false);
-}
-
-/** Test-only override of the message buffer. */
 /**
  * Test-only: emulate what `/pi-tether` does on the returning-user path
  * (join the local mesh, then start the relay) without touching the FS for
@@ -623,14 +532,6 @@ export function _getCachedPublicKeyForTest(): string | null {
     : null;
 }
 
-export function _setMessageBufferForTest(msgs: unknown[]): void {
-  _messageBuffer = msgs as BufferMsg[];
-}
-
-/** Test-only accessor: returns a defensive copy of the buffer. */
-export function _getMessageBufferForTest(): unknown[] {
-  return [..._messageBuffer];
-}
 
 /** Test-only override of session started timestamp. */
 export function _setSessionStartedAtForTest(ts: number | null): void {
@@ -647,10 +548,6 @@ export function _getCurrentTurnIdForTest(): string | null {
   return _currentTurnId;
 }
 
-export function _getPendingSteerIdsForTest(text: string): string[] {
-  const key = _normalizeSteerText(text);
-  return _pendingSteers.filter((item) => item.text === key).map((item) => item.id);
-}
 
 /** Test-only: override the bound AgentSession so a spy can capture the
  *  content handed to `sendUserMessage` (plan/30 multimodal ingest). */
@@ -1014,7 +911,7 @@ function _goIdle(byeReason?: import("./protocol/types.js").ByeReason): void {
   _stopAutoListener?.();
   _stopAutoListener = null;
 
-  if (_queuedItems.length > 0) _resetQueuedItems({ broadcast: true });
+  if (hasQueuedItems()) _resetQueuedItems({ broadcast: true });
 
   // Tear down every per-owner channel and clear the map.
   for (const ch of _activePeers.values()) {
@@ -1025,8 +922,7 @@ function _goIdle(byeReason?: import("./protocol/types.js").ByeReason): void {
   _peerShort = "";
   _currentTurnId = null;
   clearPendingReceivedImagePreviews();
-  _pendingSteers = [];
-  _lastConsumedSteerText = null;
+  resetSteerState();
   _resetQueuedItems();
 
   // Invalidate async producers and bridge ownership before closing the host
@@ -1080,13 +976,12 @@ function _onRelayClose(closedRelay: RelayClient): void {
   for (const ch of _activePeers.values()) {
     try { ch.detach(); } catch { /* best-effort */ }
   }
-  if (_queuedItems.length > 0) _resetQueuedItems({ broadcast: true });
+  if (hasQueuedItems()) _resetQueuedItems({ broadcast: true });
   _activePeers.clear();
   _thinkingCapablePeers.clear();
   _peerShort = "";
   _currentTurnId = null;
-  _pendingSteers = [];
-  _lastConsumedSteerText = null;
+  resetSteerState();
   _resetQueuedItems();
 
   _relay = null;  // _relayUrl preserved for retry
@@ -1850,7 +1745,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
       _broadcastConsumedSteerForUserContent(m.content);
     }
     if (m.role === "user" || m.role === "assistant" || m.role === "toolResult") {
-      _messageBuffer.push(m as unknown as BufferMsg);
+      getMessageBuffer().push(m as unknown as BufferMsg);
     }
     // Forward a failed turn to connected owners. Without this the app just
     // hangs with no response when the provider errors (e.g. the TUI's
@@ -1877,7 +1772,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
       _currentTurnId = null;
     }
     _flushPendingReceivedImagePreviews();
-    _lastConsumedSteerText = null;
+    resetLastConsumedSteer();
     _maybeDrainQueuedItem();
 
     // agent_end listeners finish before pi-agent-core clears its active run.
@@ -1946,7 +1841,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
     // (2) Persist in history: the CompactionEntry never reaches _messageBuffer
     // via message_end (only user/assistant/toolResult), so push a synthetic
     // marker the mapper turns into a `compaction` event — survives session_sync.
-    _messageBuffer.push({ role: "compaction", content: summary, timestamp: ts, tokensBefore });
+    getMessageBuffer().push({ role: "compaction", content: summary, timestamp: ts, tokensBefore });
     // (1) Live result to every connected owner.
     _broadcastToActive({ type: "compaction", summary, tokens_before: tokensBefore, ts });
     // (3) Working ends.
@@ -4302,7 +4197,7 @@ function _handleSessionSync(
   // Plan/73: thinking events replay only for this sender if it declared the
   // capability (in this sync or an earlier one).
   const allEvents = _mapAgentMessagesToEvents(
-    _messageBuffer,
+    getMessageBuffer(),
     senderId !== null && _thinkingCapablePeers.has(senderId),
   );
   const slice = effectiveLimit > 0 ? allEvents.slice(-effectiveLimit) : [];
@@ -4353,9 +4248,8 @@ function _handleSessionSync(
  * a new session is global state, so every owner must see the reset.
  */
 function _resetSessionForNew(inReplyTo: string): void {
-  _messageBuffer = [];
-  _pendingSteers = [];
-  _lastConsumedSteerText = null;
+  resetMessageBuffer();
+  resetSteerState();
   _resetQueuedItems({ broadcast: true });
   _sessionStartedAt = Date.now();
   _broadcastToActive({
