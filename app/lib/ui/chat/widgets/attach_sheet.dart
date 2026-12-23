@@ -1,6 +1,7 @@
 import 'package:app/routing/adaptive.dart';
 import 'package:app/ui/chat/quick_actions/widgets/dismiss_on_session_change.dart';
 import 'package:app/ui/core/themes/themes.dart';
+import 'package:app/ui/core/widgets/sheet_scaffold.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
@@ -38,22 +39,15 @@ class _AttachSheetBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      top: false,
+    return SheetScaffold(
+      // No title, no text input: handle-only chrome, no keyboard insets.
+      topGap: 12,
+      insets: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 12, 8, 8),
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: 36,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 12),
-              decoration: BoxDecoration(
-                color: context.colors.border,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
             _AttachOption(
               key: const Key('attach-camera'),
               icon: LucideIcons.camera,

@@ -1,6 +1,7 @@
 import 'package:app/data/actions/actions_repository.dart';
 import 'package:app/protocol/protocol.dart';
 import 'package:app/ui/core/themes/themes.dart';
+import 'package:app/ui/core/widgets/sheet_scaffold.dart';
 import 'package:app/ui/chat/quick_actions/viewmodels/quick_actions_viewmodel.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -76,52 +77,53 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final mq = MediaQuery.of(context);
-    final maxHeight = mq.size.height * 0.78;
-    return SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: Padding(
-          padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(height: 10),
-              _DragHandle(),
-              const SizedBox(height: 8),
-              _Header(onRefresh: _refresh),
-              Divider(color: colors.border, height: 1, thickness: 1),
-              Flexible(
-                child: FutureBuilder<ModelsCatalogue>(
-                  future: _future,
-                  builder: (ctx, snap) {
-                    if (snap.connectionState != ConnectionState.done) {
-                      return const _LoadingState();
-                    }
-                    if (snap.hasError) {
-                      return _ErrorState(
-                        message: snap.error is ActionFailure
-                            ? (snap.error as ActionFailure).message
-                            : 'Failed to load models',
-                        onRetry: _refresh,
-                      );
-                    }
-                    final cat = snap.data!;
-                    if (cat.models.isEmpty) {
-                      return const _EmptyState();
-                    }
-                    return _ProviderTabs(
-                      catalogue: cat,
-                      selectedProvider: _providerFilter,
-                      onProviderTap: (p) =>
-                          setState(() => _providerFilter = p),
-                      onModelPick: _onPick,
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
+    return SheetScaffold(
+      back: true,
+      title: 'Choose a model',
+      titleStyle: TextStyle(
+        fontFamily: kMonoFamily,
+        fontSize: 13,
+        color: colors.text,
+        fontWeight: FontWeight.w500,
+      ),
+      titlePadding: const EdgeInsets.fromLTRB(16, 6, 8, 10),
+      trailing: IconButton(
+        key: const Key('model-picker-refresh'),
+        icon: Icon(LucideIcons.refreshCw, size: 18, color: colors.muted),
+        onPressed: _refresh,
+        tooltip: 'Refresh',
+      ),
+      topGap: 10,
+      handleGap: 8,
+      divider: true,
+      maxHeight: mq.size.height * 0.78,
+      child: Flexible(
+        child: FutureBuilder<ModelsCatalogue>(
+          future: _future,
+          builder: (ctx, snap) {
+            if (snap.connectionState != ConnectionState.done) {
+              return const _LoadingState();
+            }
+            if (snap.hasError) {
+              return _ErrorState(
+                message: snap.error is ActionFailure
+                    ? (snap.error as ActionFailure).message
+                    : 'Failed to load models',
+                onRetry: _refresh,
+              );
+            }
+            final cat = snap.data!;
+            if (cat.models.isEmpty) {
+              return const _EmptyState();
+            }
+            return _ProviderTabs(
+              catalogue: cat,
+              selectedProvider: _providerFilter,
+              onProviderTap: (p) =>
+                  setState(() => _providerFilter = p),
+              onModelPick: _onPick,
+            );
+          },
         ),
       ),
     );
@@ -129,60 +131,6 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
 }
 
 // ---------------------------------------------------------------------------
-
-class _DragHandle extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 36,
-      height: 4,
-      decoration: BoxDecoration(
-        color: context.colors.border,
-        borderRadius: BorderRadius.circular(2),
-      ),
-    );
-  }
-}
-
-class _Header extends StatelessWidget {
-  final VoidCallback onRefresh;
-  const _Header({required this.onRefresh});
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 8, 10),
-      child: Row(
-        children: [
-          IconButton(
-            icon: Icon(LucideIcons.arrowLeft, size: 18, color: colors.muted),
-            onPressed: () => Navigator.of(context).pop(),
-            tooltip: 'Back',
-          ),
-          const SizedBox(width: 4),
-          Expanded(
-            child: Text(
-              'Choose a model',
-              style: TextStyle(
-                fontFamily: kMonoFamily,
-                fontSize: 13,
-                color: colors.text,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-          IconButton(
-            key: const Key('model-picker-refresh'),
-            icon: Icon(LucideIcons.refreshCw, size: 18, color: colors.muted),
-            onPressed: onRefresh,
-            tooltip: 'Refresh',
-          ),
-        ],
-      ),
-    );
-  }
-}
 
 class _ProviderTabs extends StatelessWidget {
   final ModelsCatalogue catalogue;

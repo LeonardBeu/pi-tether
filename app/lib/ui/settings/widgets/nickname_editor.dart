@@ -1,4 +1,5 @@
 import 'package:app/ui/core/themes/themes.dart';
+import 'package:app/ui/core/widgets/sheet_scaffold.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -20,14 +21,9 @@ Future<String?> showNicknameEditor(
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
     ),
-    builder: (ctx) => Padding(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.of(ctx).viewInsets.bottom,
-      ),
-      child: _NicknameEditorSheet(
-        currentNickname: currentNickname,
-        defaultName: defaultName,
-      ),
+    builder: (ctx) => _NicknameEditorSheet(
+      currentNickname: currentNickname,
+      defaultName: defaultName,
     ),
   );
 }
@@ -74,91 +70,87 @@ class _NicknameEditorSheetState extends State<_NicknameEditorSheet> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final hasCurrent = widget.currentNickname.isNotEmpty;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            width: 36,
-            height: 4,
-            margin: const EdgeInsets.only(bottom: 16),
-            decoration: BoxDecoration(
-              color: colors.border,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-          Text(
-            'Nickname',
-            style: TextStyle(
-              color: colors.text,
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Local only — the Mac is not notified.',
-            style: TextStyle(color: colors.muted, fontSize: 12),
-          ),
-          const SizedBox(height: 16),
-          TextField(
-            controller: _ctrl,
-            autofocus: true,
-            maxLength: 40,
-            style: TextStyle(color: colors.text, fontSize: 15),
-            cursorColor: colors.accent,
-            decoration: InputDecoration(
-              labelText: 'Nickname',
-              labelStyle: TextStyle(color: colors.muted),
-              helperText: 'Default: ${widget.defaultName}',
-              helperStyle: TextStyle(color: colors.muted, fontSize: 11),
-              counterStyle: TextStyle(color: colors.muted, fontSize: 11),
-            ),
-            onSubmitted: (_) => _save(),
-          ),
-          const SizedBox(height: 12),
-          if (hasCurrent) ...[
-            TextButton.icon(
-              onPressed: _remove,
-              style: TextButton.styleFrom(foregroundColor: colors.error),
-              icon: const Icon(LucideIcons.trash2, size: 16),
-              label: const Text('Remove nickname'),
-            ),
+    return SheetScaffold(
+      title: 'Nickname',
+      titleStyle: TextStyle(
+        color: colors.text,
+        fontSize: 16,
+        fontWeight: FontWeight.w600,
+      ),
+      titlePadding: const EdgeInsets.symmetric(horizontal: 20),
+      // This sheet never had a SafeArea — kept that way on purpose.
+      safeArea: false,
+      topGap: 16,
+      handleGap: 16,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
             const SizedBox(height: 4),
-          ],
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: _cancel,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: colors.muted2,
-                    side: BorderSide(color: colors.border),
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                  ),
-                  child: const Text('Cancel'),
-                ),
+            Text(
+              'Local only — the Mac is not notified.',
+              style: TextStyle(color: colors.muted, fontSize: 12),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _ctrl,
+              autofocus: true,
+              maxLength: 40,
+              style: TextStyle(color: colors.text, fontSize: 15),
+              cursorColor: colors.accent,
+              decoration: InputDecoration(
+                labelText: 'Nickname',
+                labelStyle: TextStyle(color: colors.muted),
+                helperText: 'Default: ${widget.defaultName}',
+                helperStyle: TextStyle(color: colors.muted, fontSize: 11),
+                counterStyle: TextStyle(color: colors.muted, fontSize: 11),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton(
-                  onPressed: _save,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: colors.accent,
-                    foregroundColor: colors.onAccent,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                  ),
-                  child: const Text(
-                    'Save',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                ),
+              onSubmitted: (_) => _save(),
+            ),
+            const SizedBox(height: 12),
+            if (hasCurrent) ...[
+              TextButton.icon(
+                onPressed: _remove,
+                style: TextButton.styleFrom(foregroundColor: colors.error),
+                icon: const Icon(LucideIcons.trash2, size: 16),
+                label: const Text('Remove nickname'),
               ),
+              const SizedBox(height: 4),
             ],
-          ),
-        ],
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _cancel,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: colors.muted2,
+                      side: BorderSide(color: colors.border),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: _save,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: colors.accent,
+                      foregroundColor: colors.onAccent,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                    child: const Text(
+                      'Save',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
