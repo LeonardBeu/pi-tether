@@ -1,10 +1,9 @@
-use base64::{Engine as _, engine::general_purpose::{URL_SAFE as B64URL_PADDED, URL_SAFE_NO_PAD as B64URL}};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64URL};
 use futures_util::future::BoxFuture;
 use p256::{
+    EncodedPoint, PublicKey as P256Public,
     ecdh::EphemeralSecret,
-    ecdsa::{signature::hazmat::PrehashSigner, SigningKey},
-    EncodedPoint,
-    PublicKey as P256Public,
+    ecdsa::{SigningKey, signature::hazmat::PrehashSigner},
 };
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
@@ -15,9 +14,8 @@ use super::store::{PushSubscription, VapidKeys};
 /// Decodes base64url with or without padding (contract input uses padded
 /// b64url; be lenient).
 fn b64url_decode(s: &str) -> Result<Vec<u8>, String> {
-    B64URL_PADDED
+    B64URL
         .decode(s.trim_end_matches('='))
-        .or_else(|_| B64URL.decode(s))
         .map_err(|e| format!("invalid base64url: {e}"))
 }
 
@@ -37,11 +35,25 @@ const DEFAULT_VAPID_SUB: &str = "mailto:admin@pi-tether.invalid";
 /// VAPID JWT lifetime, capped at 24h per the VAPID spec.
 const JWT_TTL_SECS: u64 = 86_400;
 
+/// Largest plaintext a Web Push message can carry. A push service must accept
+/// a 4096-byte body (RFC 8291 §4). The aes128gcm header is 86 bytes, the GCM
+/// tag 16, and the padding delimiter 1 (RFC 8188 §2.1).
+const MAX_PUSH_PAYLOAD: usize = 4096 - 86 - 16 - 1;
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// The VAPID audience is the endpoint origin's Unicode serialization.
+fn vapid_audience(url: &reqwest::Url) -> Result<String, String> {
+    let origin = url.origin();
+    if !origin.is_tuple() {
+        return Err("endpoint has no origin".into());
+    }
+    Ok(origin.unicode_serialization())
 }
 
 /// Builds the VAPID JWT. Apple's web.push.apple.com is the strict validator:
@@ -110,12 +122,11 @@ impl WebPushSender {
 
     fn vapid_jwt(&self, audience: &str) -> Result<String, String> {
         let now = now_secs();
-        if let Ok(cache) = self.jwt_cache.lock() {
-            if let Some((jwt, exp)) = cache.get(audience) {
-                if *exp > now {
-                    return Ok(jwt.clone());
-                }
-            }
+        if let Ok(cache) = self.jwt_cache.lock()
+            && let Some((jwt, exp)) = cache.get(audience)
+            && *exp > now
+        {
+            return Ok(jwt.clone());
         }
         let jwt = build_vapid_jwt(&self.vapid.private, &self.vapid_sub, audience, now)?;
         if let Ok(mut cache) = self.jwt_cache.lock() {
@@ -123,17 +134,49 @@ impl WebPushSender {
         }
         Ok(jwt)
     }
+
+    fn build_request(
+        &self,
+        sub: &PushSubscription,
+        payload: &serde_json::Value,
+    ) -> Result<reqwest::Request, String> {
+        let url =
+            reqwest::Url::parse(&sub.endpoint).map_err(|e| format!("invalid endpoint: {e}"))?;
+        let audience = vapid_audience(&url)?;
+        let jwt = self.vapid_jwt(&audience)?;
+        let payload_str =
+            serde_json::to_string(payload).map_err(|e| format!("serialize payload: {e}"))?;
+        let (body, _) = encrypt_rfc8291(sub, payload_str.as_bytes())?;
+        let authorization = format!(
+            "vapid t={jwt}, k={}",
+            B64URL.encode(self.vapid.public.as_slice())
+        );
+        self.client
+            .post(url)
+            .header("ttl", "86400")
+            .header("content-encoding", "aes128gcm")
+            .header("authorization", authorization)
+            .body(body)
+            .build()
+            .map_err(|e| format!("build web-push request: {e}"))
+    }
 }
 
 /// Builds the aes128gcm payload per RFC 8291 and returns (body, key_id).
 fn encrypt_rfc8291(sub: &PushSubscription, payload: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+    if payload.len() > MAX_PUSH_PAYLOAD {
+        return Err(format!(
+            "push payload is {} bytes, over the {MAX_PUSH_PAYLOAD}-byte limit",
+            payload.len()
+        ));
+    }
     let ua_public = b64url_decode(&sub.p256dh)?;
     if ua_public.len() != 65 {
         return Err("p256dh is not a 65-byte uncompressed point".into());
     }
     let auth_secret = b64url_decode(&sub.auth)?;
-    if auth_secret.is_empty() {
-        return Err("auth secret is empty".into());
+    if auth_secret.len() != 16 {
+        return Err("auth secret is not 16 bytes".into());
     }
     let ua_key = P256Public::from_sec1_bytes(&ua_public)
         .map_err(|e| format!("invalid p256dh public key: {e}"))?;
@@ -185,12 +228,10 @@ fn encrypt_rfc8291(sub: &PushSubscription, payload: &[u8]) -> Result<(Vec<u8>, V
     )
     .map_err(|e| format!("aes-128-gcm: {e}"))?;
 
-    // RFC 8188 header: salt || rs || idlen || keyid.
-    let record_size: u32 = if ciphertext.len() <= 4080 {
-        4096
-    } else {
-        ciphertext.len().try_into().unwrap_or(u32::MAX)
-    };
+    // One fixed-size record. The length check above keeps the body within the
+    // 4096 bytes a push service must accept, and rs stays strictly larger than
+    // plaintext + delimiter + tag, as RFC 8291 §4 requires.
+    let record_size: u32 = 4096;
     let mut body = Vec::with_capacity(16 + 4 + 1 + 65 + ciphertext.len());
     body.extend_from_slice(&salt);
     body.extend_from_slice(&record_size.to_be_bytes());
@@ -207,35 +248,10 @@ impl PushSender for WebPushSender {
         payload: &'a serde_json::Value,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let url = reqwest::Url::parse(&sub.endpoint)
-                .map_err(|e| format!("invalid endpoint: {e}"))?;
-            let audience = format!(
-                "{}://{}{}",
-                url.scheme(),
-                url.host_str().ok_or("endpoint has no host")?,
-                url.port_or_known_default()
-                    .map(|p| format!(":{p}"))
-                    .unwrap_or_default()
-            );
-            let jwt = self.vapid_jwt(&audience)?;
-            let payload_str = serde_json::to_string(payload)
-                .map_err(|e| format!("serialize payload: {e}"))?;
-            let (body, key_id) = encrypt_rfc8291(sub, payload_str.as_bytes())?;
-            let p256dh_header = format!(
-                "p256dh={}; auth={}",
-                B64URL_PADDED.encode(b64url_decode(&sub.p256dh)?),
-                B64URL_PADDED.encode(b64url_decode(&sub.auth)?),
-            );
+            let request = self.build_request(sub, payload)?;
             let resp = self
                 .client
-                .post(&sub.endpoint)
-                .header("ttl", "86400")
-                .header("content-encoding", "aes128gcm")
-                .header("encryption", "keyid")
-                .header("crypto-key", p256dh_header)
-                .header("authorization", format!("vapid t={jwt}, k={}", B64URL_PADDED.encode(key_id)))
-                .body(body)
-                .send()
+                .execute(request)
                 .await
                 .map_err(|e| format!("web-push send: {e}"))?;
             let status = resp.status();
@@ -295,7 +311,7 @@ impl PushSender for OverrideSender {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64NP;
+    use base64::engine::general_purpose::{URL_SAFE as B64P, URL_SAFE_NO_PAD as B64NP};
     use p256::SecretKey;
     use rand::rngs::OsRng;
 
@@ -310,6 +326,83 @@ mod tests {
 
     fn decode_part(part: &str) -> serde_json::Value {
         serde_json::from_slice(&b64url_decode(part).unwrap()).unwrap()
+    }
+
+    fn test_subscription(endpoint: &str) -> PushSubscription {
+        let ua_secret = SecretKey::random(&mut OsRng);
+        let ua_public = EncodedPoint::from(ua_secret.public_key());
+        let auth = [7u8; 16];
+        PushSubscription {
+            endpoint: endpoint.into(),
+            peer_id: "peer-test".into(),
+            p256dh: B64NP.encode(ua_public.as_bytes()),
+            auth: B64NP.encode(auth),
+        }
+    }
+
+    fn test_sender(keys: VapidKeys) -> WebPushSender {
+        WebPushSender {
+            vapid: keys,
+            vapid_sub: DEFAULT_VAPID_SUB.to_string(),
+            client: reqwest::Client::new(),
+            jwt_cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[test]
+    fn subscription_keys_accept_padded_and_unpadded_base64url() {
+        let value = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        assert_eq!(b64url_decode(&B64P.encode(value)).unwrap(), value);
+        assert_eq!(b64url_decode(&B64NP.encode(value)).unwrap(), value);
+    }
+
+    #[test]
+    fn vapid_audience_uses_origin_without_default_port() {
+        for (endpoint, expected) in [
+            ("https://push.example/notify", "https://push.example"),
+            ("https://push.example:443/notify", "https://push.example"),
+            ("http://push.example:80/notify", "http://push.example"),
+            (
+                "https://push.example:8443/notify",
+                "https://push.example:8443",
+            ),
+        ] {
+            let url = reqwest::Url::parse(endpoint).unwrap();
+            assert_eq!(vapid_audience(&url).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn web_push_request_uses_vapid_identity_and_aes128gcm_headers() {
+        let keys = test_keys();
+        let sender = test_sender(keys.clone());
+        let sub = test_subscription("https://push.example:443/notify");
+        let request = sender
+            .build_request(&sub, &serde_json::json!({"title": "test"}))
+            .unwrap();
+        let headers = request.headers();
+        assert_eq!(
+            headers.get("content-encoding").unwrap().to_str().unwrap(),
+            "aes128gcm"
+        );
+        assert!(!headers.contains_key("encryption"));
+        assert!(!headers.contains_key("crypto-key"));
+
+        let authorization = headers.get("authorization").unwrap().to_str().unwrap();
+        let (jwt, key) = authorization
+            .strip_prefix("vapid t=")
+            .and_then(|value| value.split_once(", k="))
+            .unwrap();
+        assert!(
+            !key.contains('='),
+            "VAPID key must use base64url without padding"
+        );
+        assert_eq!(
+            B64NP.decode(key).unwrap().as_slice(),
+            keys.public.as_slice()
+        );
+        let claims = decode_part(jwt.split('.').nth(1).unwrap());
+        assert_eq!(claims["aud"], "https://push.example");
     }
 
     /// The JWT shape Apple's push service accepts: header keys exactly
@@ -344,10 +437,7 @@ mod tests {
     #[test]
     fn vapid_sub_env_override() {
         unsafe { std::env::remove_var("PITETHER_VAPID_SUB") };
-        assert_eq!(
-            WebPushSender::new(test_keys()).vapid_sub,
-            DEFAULT_VAPID_SUB
-        );
+        assert_eq!(WebPushSender::new(test_keys()).vapid_sub, DEFAULT_VAPID_SUB);
         unsafe { std::env::set_var("PITETHER_VAPID_SUB", "mailto:override@example.com") };
         assert_eq!(
             WebPushSender::new(test_keys()).vapid_sub,
@@ -374,6 +464,18 @@ mod tests {
             .vapid_jwt("https://push.services.mozilla.com")
             .unwrap();
         assert_ne!(a1, b);
+    }
+
+    #[test]
+    fn encryption_caps_the_push_body_at_4096_bytes() {
+        let sub = test_subscription("https://push.example/limit");
+        // 3993 plaintext + 1 delimiter + 16 tag + 86 header = 4096.
+        let (body, _) = encrypt_rfc8291(&sub, &vec![0u8; 3993]).unwrap();
+        assert_eq!(body.len(), 4096);
+        assert_eq!(u32::from_be_bytes(body[16..20].try_into().unwrap()), 4096);
+
+        let err = encrypt_rfc8291(&sub, &vec![0u8; 3994]).unwrap_err();
+        assert!(err.contains("3993"), "error must state the limit: {err}");
     }
 
     /// RFC 8291 round-trip: encrypt with `encrypt_rfc8291`, then decrypt the
@@ -421,19 +523,18 @@ mod tests {
             .unwrap();
         let prk = hkdf::Hkdf::<Sha256>::new(Some(salt), &ikm);
         let mut cek = [0u8; 16];
-        prk.expand(b"Content-Encoding: aes128gcm\0", &mut cek).unwrap();
+        prk.expand(b"Content-Encoding: aes128gcm\0", &mut cek)
+            .unwrap();
         let mut nonce = [0u8; 12];
-        prk.expand(b"Content-Encoding: nonce\0", &mut nonce).unwrap();
+        prk.expand(b"Content-Encoding: nonce\0", &mut nonce)
+            .unwrap();
 
         let key: aes_gcm::Key<aes_gcm::Aes128Gcm> = cek.into();
         let cipher = <aes_gcm::Aes128Gcm as aes_gcm::KeyInit>::new(&key);
         let nonce_arr: aes_gcm::aead::Nonce<aes_gcm::Aes128Gcm> = nonce.into();
-        let plaintext = <aes_gcm::Aes128Gcm as aes_gcm::aead::Aead>::decrypt(
-            &cipher,
-            &nonce_arr,
-            record,
-        )
-        .unwrap();
+        let plaintext =
+            <aes_gcm::Aes128Gcm as aes_gcm::aead::Aead>::decrypt(&cipher, &nonce_arr, record)
+                .unwrap();
         assert_eq!(plaintext.last(), Some(&0x02u8)); // padding delimiter
         assert_eq!(&plaintext[..plaintext.len() - 1], payload);
     }
