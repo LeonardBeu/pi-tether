@@ -7,6 +7,7 @@ import {
   decodeEd25519PublicKey,
   encodeEd25519PublicKey,
   encodeRoutingAlias,
+  isStrictBase64,
   publicKeyFingerprint,
   selectRoutingNickname,
   toBase64UrlNoPad,
@@ -237,5 +238,15 @@ describe("bytesEqual", () => {
     const a = new Uint8Array([1, 2, 3, 4]);
     const b = new Uint8Array([1, 2, 3, 5]);
     expect(bytesEqual(a, b)).toBe(false);
+  });
+});
+
+describe("isStrictBase64 (moved verbatim from index.ts)", () => {
+  test("accepts padded standard base64, rejects url-safe/loose shapes", () => {
+    expect(isStrictBase64("aGVsbG8=")).toBe(true);
+    expect(isStrictBase64("aGVsbG8")).toBe(false);   // length %4
+    expect(isStrictBase64("=bb")).toBe(false);        // leading padding
+    expect(isStrictBase64("ab+d")).toBe(true);       // +/ alphabet
+    expect(isStrictBase64("ab_d")).toBe(false);      // url-safe _
   });
 });

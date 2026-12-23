@@ -55,6 +55,7 @@ import { MeshClient } from "./mesh/client.js";
 import {
   canonicalizeEd25519PublicKey,
   decodeEd25519PublicKey,
+  isStrictBase64,
   publicKeyFingerprint,
 } from "./mesh/encoding.js";
 import { SelfRevoke } from "./mesh/self_revoke.js";
@@ -207,31 +208,6 @@ const IMAGE_CACHE_PREFIX = "pi-app-";
 type ReceivedImagePreviewDelivery = "immediate" | "defer";
 let _imageCacheDir: string | undefined;
 const _pendingReceivedImagePreviews: ReceivedImageDetails[] = [];
-
-function _isBase64Char(code: number): boolean {
-  return (code >= 48 && code <= 57) // 0-9
-    || (code >= 65 && code <= 90) // A-Z
-    || (code >= 97 && code <= 122) // a-z
-    || code === 43 // +
-    || code === 47; // /
-}
-
-function _isStrictBase64(data: string): boolean {
-  if (data.length === 0 || data.length % 4 !== 0) return false;
-  if (data.startsWith("=")) return false;
-
-  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
-  for (let i = 0; i < data.length; i += 1) {
-    const code = data.charCodeAt(i);
-    if (i >= data.length - padding) {
-      if (code !== 61) return false;
-      continue;
-    }
-    if (!_isBase64Char(code)) return false;
-  }
-
-  return true;
-}
 
 let _myRoomId: string | null = null;   // this Pi's room id (derived from cwd)
 // Plan/28 Wave D.1: `thinking` published alongside `model` so the app's
@@ -421,7 +397,7 @@ async function _renderablePngPathFromImage(
 function _decodeImagePayload(data: string, mime: string): { ok: true; decoded: Buffer; size: number } | { ok: false; reason: string } {
   if (!_imageExtension(mime)) return { ok: false, reason: `unsupported mime: ${mime}` };
   if (data.startsWith("data:")) return { ok: false, reason: "data URI payloads are not supported" };
-  if (!_isStrictBase64(data)) return { ok: false, reason: "invalid base64 payload" };
+  if (!isStrictBase64(data)) return { ok: false, reason: "invalid base64 payload" };
 
   const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
   const estimate = (data.length / 4) * 3 - padding;
