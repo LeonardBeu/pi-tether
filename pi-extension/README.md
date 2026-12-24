@@ -249,6 +249,16 @@ To remove one:
 
 The shortid is the first 8 chars shown by `devices`.
 
+### Push notifications
+
+The mobile app can push you when a turn finishes or when Pi asks a
+question (`select`, `confirm`, `input`, `editor`). Streaming chunks and
+tool calls stay silent.
+
+Enable push in the app's settings and allow notifications on your
+device. The relay sends the push itself when your phone isn't connected,
+so a notification still arrives with the app closed.
+
 ---
 
 ## The relay
