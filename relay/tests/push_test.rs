@@ -69,63 +69,83 @@ async fn store_upsert_list_remove_roundtrip() {
 fn should_notify_maps_every_ct() {
     let dest = "peer-xyz";
 
-    // agent_message → text, newlines stripped.
-    let p = should_notify(dest, &ct(r#"{"type":"agent_message","text":"hello\nworld"}"#)).unwrap();
-    assert_eq!(p.body, "hello world");
-    assert_eq!(p.title, "Pi Tether");
-    assert_eq!(p.tag, "peer:peer-xyz:agent_message");
-
-    // agent_message truncated at 120 chars.
-    let long = "a".repeat(200);
-    let p = should_notify(dest, &ct(&format!(r#"{{"type":"agent_message","text":"{long}"}}"#))).unwrap();
-    assert_eq!(p.body.chars().count(), 120);
-
-    // user_input → "You: <text>" truncated to 120 total.
-    let p = should_notify(dest, &ct(r#"{"type":"user_input","text":"go"}"#)).unwrap();
-    assert_eq!(p.body, "You: go");
-    let p = should_notify(dest, &ct(&format!(r#"{{"type":"user_input","text":"{}"}}"#, "b".repeat(200)))).unwrap();
-    assert_eq!(p.body.chars().count(), 120);
-    assert!(p.body.starts_with("You: "));
-
-    // tool_result → "Tool <name> finished", tag keyed by tool_call_id.
-    let p = should_notify(dest, &ct(r#"{"type":"tool_result","tool_call_id":"tc_1","result":"ok"}"#)).unwrap();
-    assert_eq!(p.body, "Tool tool finished");
-    assert_eq!(p.tag, "peer:peer-xyz:tc_1");
-    // error variant → "Tool <name> failed" + detail snippet.
-    let p = should_notify(dest, &ct(r#"{"type":"tool_result","toolCallId":"tc_2","name":"bash","is_error":true,"error":"boom"}"#)).unwrap();
-    assert_eq!(p.body, "Tool bash failed: boom");
-    assert_eq!(p.tag, "peer:peer-xyz:tc_2");
-
-    // extension_ui_request select/confirm → title, default fallback.
-    let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"select","title":"Pick one"}"#)).unwrap();
-    assert_eq!(p.body, "Pick one");
-    let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"confirm"}"#)).unwrap();
-    assert_eq!(p.body, "Pi is asking you something");
-    // other methods still notify with the default body.
-    let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"input"}"#)).unwrap();
-    assert_eq!(p.body, "New activity from your Pi");
-
-    // agent_done → "Turn complete"; other skip cases stay silent.
+    // agent_done → "Turn complete".
     let p = should_notify(dest, &ct(r#"{"type":"agent_done"}"#)).unwrap();
     assert_eq!(p.body, "Turn complete");
+    assert_eq!(p.title, "Pi Tether");
     assert_eq!(p.tag, "peer:peer-xyz:agent_done");
-    for t in ["thinking_chunk", "agent_chunk", "tool_request"] {
+
+    // extension_ui_request with an interactive method → title, then the
+    // first question text, then the generic fallback.
+    let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"select","title":"Pick one"}"#)).unwrap();
+    assert_eq!(p.body, "Pick one");
+    assert_eq!(p.tag, "peer:peer-xyz:extension_ui_request");
+    let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"confirm","questions":[{"question":"Delete everything?"}]}"#)).unwrap();
+    assert_eq!(p.body, "Delete everything?");
+    let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"input"}"#)).unwrap();
+    assert_eq!(p.body, "Pi is asking you something");
+    let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"editor","title":"Edit this"}"#)).unwrap();
+    assert_eq!(p.body, "Edit this");
+    // A non-interactive method (e.g. a status `notify`) stays silent.
+    assert!(should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"notify","title":"hi"}"#)).is_none());
+
+    // Everything else is silent: messages, tool results, streaming chunks,
+    // unknown types, and malformed payloads.
+    for frame in [
+        r#"{"type":"agent_message","text":"hello\nworld"}"#,
+        r#"{"type":"user_input","text":"go"}"#,
+        r#"{"type":"tool_result","tool_call_id":"tc_1","result":"ok"}"#,
+        r#"{"type":"thinking_chunk"}"#,
+        r#"{"type":"agent_chunk"}"#,
+        r#"{"type":"tool_request"}"#,
+        r#"{"type":"future_thing"}"#,
+        "not json at all",
+    ] {
         assert!(
-            should_notify(dest, &ct(&format!(r#"{{"type":"{t}"}}"#))).is_none(),
-            "{t} should not notify"
+            should_notify(dest, &ct(frame)).is_none(),
+            "{frame} must not notify"
         );
     }
 
-    // unknown type → default body.
-    let p = should_notify(dest, &ct(r#"{"type":"future_thing"}"#)).unwrap();
-    assert_eq!(p.body, "New activity from your Pi");
-
-    // non-JSON body → default body (valid base64, invalid JSON).
-    let p = should_notify(dest, &ct("not json at all")).unwrap();
-    assert_eq!(p.body, "New activity from your Pi");
-
     // invalid base64 ct → no payload (cannot parse).
     assert!(should_notify(dest, "!!!not-base64!!!").is_none());
+}
+
+#[test]
+fn should_notify_tag_uses_frame_id_and_truncates_utf8_safely() {
+    let dest = "peer-xyz";
+
+    // I4: the frame's own id goes into the tag, so a replayed push replaces
+    // its twin instead of stacking; falls back to the ct name when absent.
+    let p = should_notify(
+        dest,
+        &ct(r#"{"type":"extension_ui_request","method":"select","title":"Pick one","id":"req_7"}"#),
+    )
+    .unwrap();
+    assert_eq!(p.tag, "peer:peer-xyz:req_7");
+    let p = should_notify(dest, &ct(r#"{"type":"agent_done","in_reply_to":"turn_3"}"#)).unwrap();
+    assert_eq!(p.tag, "peer:peer-xyz:turn_3");
+
+    // I1: a multi-byte question longer than the sender's plaintext cap is cut
+    // at a char boundary; the serialized payload then fits and stays valid UTF-8.
+    // (STANDARD base64 — should_notify decodes with it, and emoji bytes can
+    // contain +// that URL_SAFE would mis-encode.)
+    let long = "🎛é".repeat(2000); // 3+2 bytes per char, ~10000 bytes
+    let frame = format!(r#"{{"type":"extension_ui_request","method":"input","title":"{}"}}"#, long);
+    let p = should_notify(
+        dest,
+        &base64::engine::general_purpose::STANDARD.encode(frame),
+    )
+    .unwrap();
+    let json = serde_json::json!({"title": p.title, "body": p.body, "tag": p.tag}).to_string();
+    assert!(
+        json.len() <= 4096 - 86 - 16 - 1,
+        "serialized payload must fit the sender cap, got {}",
+        json.len()
+    );
+    assert!(!p.body.is_empty(), "body must not truncate to nothing");
+    assert!(p.body.is_char_boundary(p.body.len()));
+    assert_eq!(std::str::from_utf8(p.body.as_bytes()).unwrap(), p.body);
 }
 
 // ── VAPID keypair ────────────────────────────────────────────────────────

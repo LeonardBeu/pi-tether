@@ -18,6 +18,7 @@ import { resolve } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ExtensionUiBridge } from "./extension_ui_bridge.js";
 import type { HeadlessAskBridge } from "./headless_ask_bridge.js";
+import type { RpivAskBridge } from "./rpiv_ask_bridge.js";
 import {
   _resetQueuedItems,
   _sendQueuedState,
@@ -39,6 +40,7 @@ export type SessionReplayDeps = {
   getLastCtx: () => Pick<ExtensionContext, "ui" | "abort" | "cwd"> | null;
   getExtensionUiBridge: () => ExtensionUiBridge | null;
   getHeadlessAskBridge: () => HeadlessAskBridge | null;
+  getRpivAskBridge: () => RpivAskBridge | null;
 };
 
 let _deps: SessionReplayDeps | null = null;
@@ -137,6 +139,15 @@ export function _handleSessionSync(
     sender.send(req);
   }
   if (headlessPending.length > 0) headlessBridge?.rearmPendingTtl();
+  // Same hole for rpiv questionnaires (@juicesharp/rpiv-ask-user-question):
+  // the prompt frame is broadcast once; a peer that connects after the agent
+  // asked replays it here. Same per-sender, after-history ordering and TTL
+  // re-arm guarantee as the two loops above.
+  const rpivPending = deps().getRpivAskBridge()?.pendingRequests() ?? [];
+  for (const req of rpivPending) {
+    sender.send(req);
+  }
+  if (rpivPending.length > 0) deps().getRpivAskBridge()?.rearmPendingTtl();
 }
 
 /**
@@ -392,7 +403,7 @@ const THINKING_MAX_CHARS = 16 * 1024;
 
 function _truncateThinking(text: string): string {
   return text.length > THINKING_MAX_CHARS
-    ? text.slice(0, THINKING_MAX_CHARS) + "… (truncated)"
+    ? `${text.slice(0, THINKING_MAX_CHARS)}… (truncated)`
     : text;
 }
 

@@ -379,6 +379,36 @@ Short **Pi-side, in-memory** queue owned by Android: while a turn is active, the
 
 ---
 
+## Offline push + question replay on reconnect (#38)
+
+When a frame's destination peer is **offline** and has a stored browser
+subscription, the relay delivers a **web push** (RFC 8291, self-hosted VAPID)
+instead of dropping the frame. Notify policy is deliberately narrow — exactly
+two kinds push:
+
+- `agent_done` → body "Turn complete".
+- `extension_ui_request` with an interactive dialog method (`select`,
+  `confirm`, `input`, `editor`) → body = the question title (first question
+  text as fallback). `notify` and every other kind — including unknown ones —
+  stay silent.
+
+Payload: `{"title":"Pi Tether","body":"…","tag":"peer:<dest>:<suffix>"}`.
+The suffix is the frame's own id (`id` for questions, `in_reply_to` for
+turn-end; the frame type when absent), so a replayed push **replaces** its
+twin in the notification tray instead of stacking. Long bodies are truncated
+at a UTF-8 character boundary so the payload fits the push service's
+4096-byte limit.
+
+A question fired while the owner is away is **re-announced on reconnect**:
+the `session_sync` handler replays every pending ask_user flow (UI, headless,
+rpiv bridges) after `session_history`, per sender, as the original frames —
+no new wire types, no replay flag (the app's pending-request UI is idempotent
+per request id). Replaying **re-arms** each flow's TTL: expiry counts from
+the last replay, and a flow abandoned past its TTL is already dropped by the
+bridge, so it is never resurrected.
+
+---
+
 ## Pairing
 
 QR code shows Pi-pubkey + room hint + single-use token.

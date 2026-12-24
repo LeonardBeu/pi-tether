@@ -192,6 +192,62 @@ export function _anyPeerActive(): boolean {
   return _activePeers.size > 0;
 }
 
+// ── Offline-owner push fallback ──────────────────────────────────────────────
+
+/**
+ * Frame types the relay's offline drop→push path notifies on (see
+ * relay/src/push/mod.rs `should_notify`). Sending anything else to an
+ * offline owner is pure waste — the relay drops it silently and logs a
+ * warning. Keep this set in sync with that policy.
+ */
+const _OFFLINE_PUSH_NOTIFIABLE_TYPES: ReadonlySet<string> = new Set([
+  "agent_done",
+  "extension_ui_request",
+]);
+
+/**
+ * Offline-owner fallback for notification-worthy frames.
+ *
+ * `_broadcastToActive` only reaches owners with a live channel — when the
+ * app is offline (the exact case where the relay's Web Push matters, e.g.
+ * after a relay restart cleared `_activePeers`), the frame would never
+ * leave this process. This sends the frame directly to every *known* owner
+ * (peers.json) without an attached channel: the relay cannot route it,
+ * drops it, and its drop→push path delivers a notification to the owner's
+ * browser. Owners that ARE attached are skipped — the normal broadcast
+ * covers them.
+ *
+ * Fire-and-forget best-effort: relay down, peers.json unreadable, or a
+ * throw mid-send are all swallowed. A lost notification is recoverable; an
+ * exception escaping an SDK event callback kills the pi process — same
+ * policy as PlainPeerChannel.send.
+ */
+export function _sendNotifyToOfflineOwners(msg: ServerMessage): void {
+  const type = (msg as { type?: unknown }).type;
+  if (typeof type !== "string" || !_OFFLINE_PUSH_NOTIFIABLE_TYPES.has(type)) return;
+  if (!deps().getRelay()) return; // relay down — nothing can route or push
+  void (async () => {
+    try {
+      const offline: string[] = [];
+      for (const record of await listPeers()) {
+        const inspected = _inspectPeerRecord(record);
+        if (!inspected?.runtimeKey) continue;
+        if (_activePeers.has(inspected.runtimeKey)) continue; // attached — broadcast covers it
+        offline.push(inspected.runtimeKey);
+      }
+      if (offline.length === 0) return;
+      const ct = Buffer.from(JSON.stringify(msg)).toString("base64");
+      for (const peer of offline) {
+        try {
+          // Re-read the relay handle: a reconnect may have replaced the
+          // connection while peers.json was being read.
+          deps().getRelay()?.send(JSON.stringify({ peer, ct }));
+        } catch { /* relay went down mid-send — drop this frame */ }
+      }
+    } catch { /* peers.json unreadable — skip this notification */ }
+  })();
+}
+
 /**
  * Adds an owner's channel to `_activePeers`. Also updates the UX hint
  * `_peerShort` (last-attached shortid) so the footer + status can pick
@@ -542,14 +598,18 @@ async function _handlePairRequest(
 
   const status = qrSession.consumeToken(inner.token);
   if (status !== "ok") {
-    const code: PairErrorCode =
-      status === "expired"  ? "token_expired"
-      : status === "consumed" ? "token_consumed"
-      : "token_unknown";
-    const msg =
-      code === "token_expired"  ? "Ephemeral token expired. Generate a new QR with /pi-tether pair."
-      : code === "token_consumed" ? "Token already consumed by another pair_request."
-      : "Token was not issued by this Pi.";
+    let code: PairErrorCode;
+    if (status === "expired") code = "token_expired";
+    else if (status === "consumed") code = "token_consumed";
+    else code = "token_unknown";
+    let msg: string;
+    if (code === "token_expired") {
+      msg = "Ephemeral token expired. Generate a new QR with /pi-tether pair.";
+    } else if (code === "token_consumed") {
+      msg = "Token already consumed by another pair_request.";
+    } else {
+      msg = "Token was not issued by this Pi.";
+    }
     sendError(code, msg);
     return;
   }

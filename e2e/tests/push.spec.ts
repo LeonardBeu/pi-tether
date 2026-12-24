@@ -2,7 +2,11 @@
  * Web push e2e: subscribe flow (window.piTetherPush.enable → relay store),
  * then the OFFLINE delivery path proven through the override sender —
  * /push-test injects a frame through the same notify pipeline the offline
- * drop uses, and the mock's /push recorder captures the payload.
+ * drop uses, and the mock's /push recorder captures the payload. Under the
+ * notify policy only question frames (extension_ui_request select/confirm/
+ * input/editor) and turn-end (agent_done) push, so the injected frame is a
+ * question carrying an id — the tag assertion covers both the trigger and
+ * the frame-id tag (replay dedup).
  *
  * Environment note: headless Chrome on this box cannot complete a REAL
  * FCM push registration (subscribe rejects "Registration failed -
@@ -37,12 +41,17 @@ async function subsCount(peer: string): Promise<number> {
   return json.subscriptions.length;
 }
 
-/** Inject a plain inner frame through the relay's notify pipeline. */
-async function injectPush(peer: string, text: string): Promise<void> {
+/** Inject a question frame through the relay's notify pipeline. */
+async function injectPush(peer: string): Promise<void> {
   const res = await fetch(`${RELAY_HTTP}/push-test?peer_id=${encodeURIComponent(peer)}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ type: "agent_message", text }),
+    body: JSON.stringify({
+      type: "extension_ui_request",
+      method: "select",
+      title: "Push e2e question",
+      id: "push_e1",
+    }),
   });
   expect(res.ok).toBeTruthy();
 }
@@ -90,14 +99,14 @@ test("push: enable() subscribes; offline drop notifies via override sender", asy
   // through the offline-drop notify path and assert on the mock recorder.
   await page.close();
   await sleep(1500);
-  await injectPush(peer, "push hello e2e");
+  await injectPush(peer);
 
   await expect
     .poll(
       async () => {
         const s = await getMockState();
         return s.pushes.some(
-          (p) => typeof p["body"] === "string" && (p["body"] as string).includes("push hello e2e"),
+          (p) => typeof p["body"] === "string" && (p["body"] as string).includes("Push e2e question"),
         );
       },
       { timeout: 5_000 },
@@ -106,10 +115,11 @@ test("push: enable() subscribes; offline drop notifies via override sender", asy
 
   const s = await getMockState();
   const entry = s.pushes.find(
-    (p) => typeof p["body"] === "string" && (p["body"] as string).includes("push hello e2e"),
+    (p) => typeof p["body"] === "string" && (p["body"] as string).includes("Push e2e question"),
   ) as Record<string, unknown>;
   expect(entry["title"]).toBe("Pi Tether");
-  expect(entry["tag"]).toBe(`peer:${peer}:agent_message`);
+  // Tag carries the frame's own id (I4) — a replayed push replaces this one.
+  expect(entry["tag"]).toBe(`peer:${peer}:push_e1`);
 });
 
 // Real push delivery into the SW cannot be exercised headless on this box

@@ -1079,13 +1079,17 @@ function captureEventHarness(): {
   handler: (eventName: string) => EventHandler;
   emitBus: (channel: string, data: unknown) => void;
   busListenerCount: (channel: string) => number;
+  /** Every emit() the factory's bus listeners triggered (e.g. rpiv:ask-user:answer). */
+  emittedBus: Array<{ channel: string; data: unknown }>;
 } {
   const handlers = new Map<string, EventHandler>();
   const busHandlers = new Map<string, Array<(data: unknown) => void>>();
+  const emittedBus: Array<{ channel: string; data: unknown }> = [];
   const pi = {
     on(e: string, h: EventHandler) { handlers.set(e, h); },
     events: {
       emit(channel: string, data: unknown) {
+        emittedBus.push({ channel, data });
         for (const h of busHandlers.get(channel) ?? []) h(data);
       },
       on(channel: string, h: (data: unknown) => void) {
@@ -1117,6 +1121,7 @@ function captureEventHarness(): {
     busListenerCount(channel: string) {
       return busHandlers.get(channel)?.length ?? 0;
     },
+    emittedBus,
   };
 }
 
@@ -2350,6 +2355,53 @@ describe("multi-channel broadcast (W2D)", () => {
     expect(_getCurrentTurnIdForTest()).toBe(priorTurn);
   });
 
+  test("input seeds the turn id even with no owner attached (offline push needs it)", async () => {
+    // No pairing, no attached channel — the exact offline scenario the
+    // relay drop→push fallback exists for. The turn id must still be
+    // seeded, or agent_end's gate strands the frame and no push fires.
+    const onInput = captureEventHandler("input");
+    onInput({ type: "input", text: "solo turn", source: "interactive" });
+    await new Promise<void>((r) => setImmediate(r));
+    expect(_getCurrentTurnIdForTest()).toMatch(/^local_/);
+  });
+
+  test("agent_done goes to a known owner with no attached channel (relay drop→push)", async () => {
+    captureHandler("pi-tether");
+    await _connectForTest(makeMockCtx());
+    // A paired owner (peers.json) that never attached — the app is closed.
+    // Any 32-byte base64 key passes canonicalization in tests.
+    const epk = Buffer.alloc(32, 7).toString("base64");
+    _knownPeers.push({ name: "Phone", remote_epk: epk, paired_at: "2026-12-23T00:00:00.000Z" });
+
+    const onInput = captureEventHandler("input");
+    onInput({ type: "input", text: "hello", source: "interactive" });
+    await new Promise<void>((r) => setImmediate(r));
+    const turnId = _getCurrentTurnIdForTest();
+    expect(turnId).toMatch(/^local_/);
+
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    const onAgentEnd = captureEventHandler("agent_end");
+    onAgentEnd({ type: "agent_end" });
+    await new Promise<void>((r) => setImmediate(r));
+
+    const sent = relayRef.current!.send.mock.calls
+      .slice(sendsBefore)
+      .map((c) => c[0] as string)
+      .map((s) => JSON.parse(s) as { peer: string; ct: string });
+    const done = sent.find((d) => {
+      try {
+        return JSON.parse(Buffer.from(d.ct, "base64").toString("utf8")).type === "agent_done";
+      } catch {
+        return false;
+      }
+    });
+    expect(done, "agent_done must be sent to the offline owner").toBeTruthy();
+    const inner = JSON.parse(Buffer.from(done!.ct, "base64").toString("utf8"));
+    expect(inner).toMatchObject({ type: "agent_done", in_reply_to: turnId });
+    expect(done!.peer).toBe(epk);
+    expect(_getCurrentTurnIdForTest()).toBeNull();
+  });
+
   test("plan/32: session_compact → broadcasts compaction, working=false, buffers a marker", async () => {
     await _pairForTest("ownerA__1234567890");
     _setMessageBufferForTest([]);
@@ -2478,6 +2530,95 @@ describe("multi-channel broadcast (W2D)", () => {
     expect(events).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: "user_input", text: "oi" }),
     ]));
+  });
+});
+
+describe("rpiv ask bridge wiring", () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    _knownPeers.length = 0;
+    _addedPeers.length = 0;
+    _removedPeers.length = 0;
+    _consumeCalls.length = 0;
+    _setRelayCalls.length = 0;
+    _savedRelayUrl = null;
+    _tokenStatus = "ok";
+    relayRef.current = null;
+    relayInstances.length = 0;
+    _defaultConnectImpl = async () => undefined;
+    const qr = await import("./pairing/qr.js");
+    (qr.qrSession.consumeToken as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+      (token: string) => { _consumeCalls.push(token); return _tokenStatus; },
+    );
+    const stop = captureHandler("pi-tether stop");
+    await stop("", makeMockCtx());
+  });
+
+  test("prompt broadcasts as extension_ui_request; wire answer lands on rpiv:ask-user:answer", async () => {
+    // Attach a real owner first: routeClientMessage resolves a sender from
+    // _activePeers, and the attached owner proves the _broadcastToActive leg.
+    await _pairForTest("ownerA__1234567890");
+    // Bus-carrying pi so the factory creates the rpiv bridge (a bus-less pi
+    // would leave it null — the bridge is inert without pi.events). Factory
+    // re-entry is the established pattern (see the session_sync headless test).
+    const harness = captureEventHarness();
+    // A second owner that never attached — the app is closed (offline leg).
+    const epk = Buffer.alloc(32, 8).toString("base64");
+    _knownPeers.push({ name: "Phone", remote_epk: epk, paired_at: "2026-12-23T00:00:00.000Z" });
+
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    harness.emitBus("rpiv:ask-user:prompt", {
+      toolCallId: "tc_rpiv_1",
+      questions: [{
+        question: "Which library?",
+        header: "Library",
+        multiSelect: false,
+        options: [
+          { label: "React", hasPreview: false },
+          { label: "Vue", hasPreview: false },
+        ],
+      }],
+    });
+    await new Promise<void>((r) => setImmediate(r));
+
+    const sent = relayRef.current!.send.mock.calls
+      .slice(sendsBefore)
+      .map((c) => decodeSentCt(c[0] as string));
+    // Attached owner gets it live; offline owner gets the drop→push copy.
+    const attached = sent.find(
+      (d) => d.peer === "ownerA__1234567890" && d.inner.type === "extension_ui_request",
+    );
+    const offline = sent.find((d) => d.peer === epk && d.inner.type === "extension_ui_request");
+    expect(attached, "rpiv prompt must reach the attached owner").toBeTruthy();
+    expect(offline, "rpiv prompt must reach the offline owner (push)").toBeTruthy();
+    expect(offline!.inner).toMatchObject({
+      type: "extension_ui_request",
+      id: "tc_rpiv_1",
+      method: "select",
+      title: "Which library?",
+      options: ["React", "Vue"],
+    });
+    expect(offline!.inner.ask).toMatchObject({
+      flow_id: "tc_rpiv_1",
+      tool_call_id: "tc_rpiv_1",
+      source: "tool",
+    });
+
+    // The answer arrives over the wire (app rendered the select, user picked
+    // "Vue") → the bridge must emit rpiv:ask-user:answer on the SDK bus.
+    routeClientMessage(
+      { type: "extension_ui_response", id: "tc_rpiv_1", value: "Vue" },
+      { abort: () => undefined },
+    );
+    const answerEvents = harness.emittedBus.filter((e) => e.channel === "rpiv:ask-user:answer");
+    expect(answerEvents).toHaveLength(1);
+    const data = answerEvents[0]!.data as {
+      toolCallId: string; answers?: unknown[]; cancel?: boolean;
+    };
+    expect(data.toolCallId).toBe("tc_rpiv_1");
+    expect(data.cancel).toBeUndefined();
+    // Degraded label "Vue" → option index 1 of question 0.
+    expect(data.answers).toEqual([{ questionIndex: 0, optionIndexes: [1] }]);
   });
 });
 

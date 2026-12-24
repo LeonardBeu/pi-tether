@@ -70,6 +70,10 @@ import {
   createHeadlessAskBridge,
   type HeadlessAskBridge,
 } from "./headless_ask_bridge.js";
+import {
+  createRpivAskBridge,
+  type RpivAskBridge,
+} from "./rpiv_ask_bridge.js";
 import { roomIdFor } from "./rooms.js";
 import {
   _deliverImageUserMessage,
@@ -99,6 +103,7 @@ import {
   _activePeers,
   _anyPeerActive,
   _broadcastToActive,
+  _sendNotifyToOfflineOwners,
   _detachPeerChannel,
   _inspectPeerRecord,
   _installAutoListener,
@@ -289,6 +294,7 @@ initSessionReplay({
   getLastCtx: () => _lastCtx,
   getExtensionUiBridge: () => _extensionUiBridge,
   getHeadlessAskBridge: () => _headlessAskBridge,
+  getRpivAskBridge: () => _rpivAskBridge,
 });
 
 
@@ -523,6 +529,11 @@ let _extensionUiBridge: ExtensionUiBridge | null = null;
 // Headless (non-TUI) counterpart: pi-ask gates its events on TUI mode, so in
 // daemon/RPC mode the ask flow is mirrored from tool_call/tool_result instead.
 let _headlessAskBridge: HeadlessAskBridge | null = null;
+
+// rpiv (@juicesharp/rpiv-ask-user-question) counterpart: its `rpiv:ask-user:*`
+// event contract is neither pi-ask's nor the headless tool_call mirror, so it
+// gets its own bridge (same wire shape, index-based answers).
+let _rpivAskBridge: RpivAskBridge | null = null;
 
 let _stopAutoListener: (() => void) | null = null;
 
@@ -1049,10 +1060,19 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
   // events bus. ask_user without pi-ask doesn't exist, so this never breaks a
   // Pi that doesn't use the extension. Dispose any prior bridge first so a
   // factory re-run (new pi session) can't leak subscriptions or double-send.
+  // Broadcast to attached owners; notification-worthy frames (questions) also
+  // go to offline owners via the relay's drop→push path — an ask must not be
+  // stranded just because the app is closed.
+  const broadcastWithOfflineFallback = (msg: ServerMessage): void => {
+    _broadcastToActive(msg);
+    _sendNotifyToOfflineOwners(msg);
+  };
   _extensionUiBridge?.dispose();
-  _extensionUiBridge = createExtensionUiBridge(pi, _broadcastToActive);
+  _extensionUiBridge = createExtensionUiBridge(pi, broadcastWithOfflineFallback);
   _headlessAskBridge?.dispose();
-  _headlessAskBridge = createHeadlessAskBridge(pi, _broadcastToActive);
+  _headlessAskBridge = createHeadlessAskBridge(pi, broadcastWithOfflineFallback);
+  _rpivAskBridge?.dispose();
+  _rpivAskBridge = createRpivAskBridge(pi, broadcastWithOfflineFallback);
 
   // Plano 19: ensure ~/.pi/remote/{sessions,skills}/ exist and deploy the
   // agent-network skill on first load. resources_discover lets Pi find it.
@@ -1100,11 +1120,16 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
       void _handleControl(event.text.slice(CTRL_PREFIX.length).trim());
       return { action: "handled" } as const;
     }
-    if (!_anyPeerActive()) return;
     if (event.source === "extension") return;
+    // Seed the turn id even when no owner channel is attached: agent_end
+    // needs it to fire the offline-owner fallback (relay drop→push). When
+    // the app is closed this is exactly the case the fallback exists for,
+    // so gating the seed on _anyPeerActive() stranded every local turn.
     const turnId = `local_${randomUUID()}`;
     _currentTurnId = turnId;
-    _broadcastToActive({ type: "user_input", id: turnId, text: event.text });
+    if (_anyPeerActive()) {
+      _broadcastToActive({ type: "user_input", id: turnId, text: event.text });
+    }
     return undefined;
   });
 
@@ -1228,9 +1253,14 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
 
   pi.on("agent_end", () => {
     // Buffer is fed by `message_end`; here we only finalize the outbound
-    // turn signal to every connected owner. No buffer mutation.
-    if (_anyPeerActive() && _currentTurnId) {
-      _broadcastToActive({ type: "agent_done", in_reply_to: _currentTurnId });
+    // turn signal. No buffer mutation. Owners without a live channel (the
+    // app offline — e.g. after a relay restart cleared `_activePeers`) never
+    // see the broadcast, so the same frame also goes through the offline
+    // fallback: the relay drops it and its push path notifies their browser.
+    if (_currentTurnId) {
+      const done: ServerMessage = { type: "agent_done", in_reply_to: _currentTurnId };
+      _broadcastToActive(done);
+      _sendNotifyToOfflineOwners(done);
       _currentTurnId = null;
     }
     _flushPendingReceivedImagePreviews();
@@ -1321,11 +1351,17 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
     // session_shutdown disposes per-session pi-ask subscriptions. A host that
     // reuses this module instance does NOT re-run the factory, so rebind the
     // bridge here; fresh-module hosts already created theirs in the factory.
+    // Rebind with the offline-fallback wrapper, not bare _broadcastToActive:
+    // a question fired while the app is closed must reach the relay's drop→
+    // push path on this path too (same policy as the factory binding above).
     if (!_extensionUiBridge) {
-      _extensionUiBridge = createExtensionUiBridge(pi, _broadcastToActive);
+      _extensionUiBridge = createExtensionUiBridge(pi, broadcastWithOfflineFallback);
     }
     if (!_headlessAskBridge) {
-      _headlessAskBridge = createHeadlessAskBridge(pi, _broadcastToActive);
+      _headlessAskBridge = createHeadlessAskBridge(pi, broadcastWithOfflineFallback);
+    }
+    if (!_rpivAskBridge) {
+      _rpivAskBridge = createRpivAskBridge(pi, broadcastWithOfflineFallback);
     }
     // Rearm a reused-but-disposed instance. The session_shutdown teardown (below)
     // sets _disposed=true assuming the host re-evaluates THIS module fresh for the
@@ -1431,6 +1467,8 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
     _extensionUiBridge = null;
     _headlessAskBridge?.dispose();
     _headlessAskBridge = null;
+    _rpivAskBridge?.dispose();
+    _rpivAskBridge = null;
     // Drop captured ctxs immediately. On module-reuse hosts the same instance
     // survives session replacement; leaving `_lastCtx` pointing at the now-
     // stale command ctx is what crashed pi in _refreshFooter on peer reconnect
@@ -2684,6 +2722,7 @@ export function _routeClientMessageFrom(
   }
   if (msg.type === "extension_ui_response") {
     if (_headlessAskBridge?.respond(msg)) return;
+    if (_rpivAskBridge?.respond(msg)) return;
     _extensionUiBridge?.respond(msg);
     return;
   }
