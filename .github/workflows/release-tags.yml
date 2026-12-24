@@ -1,8 +1,10 @@
 # Auto-tag on merge to main, per affected component.
 #
 # Detection (scripts/release-tags.sh): diff HEAD against each component's
-# last tag. Affected components get a patch bump of their version file, one
-# commit, then an annotated tag. The three release workflows
+# last tag. A bump happens only when the last commit touching the
+# component's paths carries a SemVer tag — [major], [minor] or [patch] —
+# default NONE. Affected components get a version bump of their version
+# file, one commit, then an annotated tag. The three release workflows
 # (docker-relay.yml, npm-publish.yml, app-release.yml) are dispatched
 # explicitly with the new tag — pushes made with GITHUB_TOKEN do not
 # trigger tag-push workflows, so `gh workflow run` does it instead.

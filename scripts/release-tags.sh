@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 # release-tags.sh — detect which release components changed since their last
-# tag and bump their version files (patch only).
+# tag and bump their version files, gated on a SemVer tag in the last commit
+# message that touched the component's paths.
+#
+# Bump gating (default NONE — a PR must opt in):
+#   [major] → X+1.0.0    [minor] → X.Y+1.0    [patch] → X.Y.Z+1
+# The tag is read from the last non-merge commit touching the component's
+# paths since its last tag. If that commit carries no tag, the component is
+# not released, even though it changed. Multiple tags in one message: the
+# highest severity wins.
 #
 # Components and their path sets (a change in a path set marks the component
 # affected; the relay image bakes the Flutter web dist from app/, so app/
@@ -21,8 +29,9 @@
 #       Bump all affected components and print the same plan.
 #       (The workflow commits, tags, and dispatches release workflows.)
 #
-# Next version = patch+1 of max(current version file, last tag version),
-# which self-heals if a version file was bumped by hand without a tag.
+# Next version = bump (per the tag above) of max(current version file,
+# last tag version), which self-heals if a version file was bumped by hand
+# without a tag.
 
 set -euo pipefail
 
@@ -54,11 +63,46 @@ semver_of() {
     grep -oE '[0-9]+\.[0-9]+\.[0-9]+' <<< "$1" | head -1
 }
 
-# patch+1 of a semver, printed as X.Y.Z.
-patch_bump() {
-    local v="$1" major minor patch
+# Semver bump of $1 by $2 (major|minor|patch), printed as X.Y.Z.
+bump_version() {
+    local v="$1" level="$2" major minor patch
     IFS='.' read -r major minor patch <<< "$v"
-    printf '%s.%s.%d' "$major" "$minor" "$((patch + 1))"
+    case "$level" in
+        major) printf '%d.0.0' "$((major + 1))" ;;
+        minor) printf '%s.%d.0' "$major" "$((minor + 1))" ;;
+        patch) printf '%s.%s.%d' "$major" "$minor" "$((patch + 1))" ;;
+        *) return 1 ;;
+    esac
+}
+
+# Bump level from a commit message: the highest-severity [major]/[minor]/
+# [patch] tag present (case-insensitive), or "none".
+bump_level() {
+    local msg
+    msg="$(git log -1 --format=%B "$1")"
+    if grep -qi '\[major\]' <<< "$msg"; then
+        printf 'major'
+    elif grep -qi '\[minor\]' <<< "$msg"; then
+        printf 'minor'
+    elif grep -qi '\[patch\]' <<< "$msg"; then
+        printf 'patch'
+    else
+        printf 'none'
+    fi
+}
+
+# Last non-merge commit touching $paths since the component's last tag
+# (all history if the component has no tag yet). Prints a SHA, or nothing.
+last_commit_for() {
+    local prefix="$1"; shift
+    local tag range
+    tag="$(last_tag "$prefix")"
+    if [ -n "$tag" ]; then
+        range="$tag..HEAD"
+    else
+        range='HEAD'
+    fi
+    git log --no-merges -1 --format=%H "$range" -- "$@" || true
 }
 
 # Greater of two semvers (X.Y.Z), printed as X.Y.Z.
@@ -146,11 +190,19 @@ for entry in "${COMPONENTS[@]}"; do
     if ! affected "$prefix" "${paths[@]}"; then
         continue
     fi
+    last="$(last_commit_for "$prefix" "${paths[@]}")"
+    level='none'
+    [ -n "$last" ] && level="$(bump_level "$last")"
+    if [ "$level" = 'none' ]; then
+        echo "skip $prefix: last commit touching ${paths[*]} has no " \
+            "[major]/[minor]/[patch] tag" >&2
+        continue
+    fi
     file_v="$("$reader")"
     tag_v="$(semver_of "$(last_tag "$prefix")")"
     base="$file_v"
     [ -n "$tag_v" ] && base="$(max_semver "$file_v" "$tag_v")"
-    new="$(patch_bump "$base")"
+    new="$(bump_version "$base" "$level")"
     if [ "$DRY_RUN" = 0 ] && [ "$MODE" = apply ]; then
         "$bumper" "$new"
     fi
