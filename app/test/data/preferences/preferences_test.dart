@@ -87,6 +87,39 @@ void main() {
       expect(notifs, 2);
     });
 
+    test('defaults to collapseThinking=false before load()', () {
+      final p = Preferences(_FakeSecureStorage());
+      expect(p.collapseThinking, isFalse);
+    });
+
+    test('load() hydrates collapseThinking from storage', () async {
+      final store = _FakeSecureStorage();
+      await store.write(key: 'prefs.collapse_thinking', value: 'true');
+      final p = Preferences(store);
+      await p.load();
+      expect(p.collapseThinking, isTrue);
+    });
+
+    test('setCollapseThinking writes to storage and notifies', () async {
+      final store = _FakeSecureStorage();
+      final p = Preferences(store);
+      var notifs = 0;
+      p.addListener(() => notifs++);
+
+      await p.setCollapseThinking(true);
+      expect(p.collapseThinking, isTrue);
+      expect(await store.read(key: 'prefs.collapse_thinking'), 'true');
+      expect(notifs, 1);
+
+      // No-op if value unchanged.
+      await p.setCollapseThinking(true);
+      expect(notifs, 1);
+
+      await p.setCollapseThinking(false);
+      expect(p.collapseThinking, isFalse);
+      expect(notifs, 2);
+    });
+
     test('relayUrl defaults to null and round-trips via setRelayUrl',
         () async {
       final store = _FakeSecureStorage();
