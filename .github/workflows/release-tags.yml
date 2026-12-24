@@ -1,0 +1,97 @@
+# Auto-tag on merge to main, per affected component.
+#
+# Detection (scripts/release-tags.sh): diff HEAD against each component's
+# last tag. A bump happens only when the last commit touching the
+# component's paths carries a SemVer tag — [major], [minor] or [patch] —
+# default NONE. Affected components get a version bump of their version
+# file, one commit, then an annotated tag. The three release workflows
+# (docker-relay.yml, npm-publish.yml, app-release.yml) are dispatched
+# explicitly with the new tag — pushes made with GITHUB_TOKEN do not
+# trigger tag-push workflows, so `gh workflow run` does it instead.
+#
+# Idempotent: the bump commit's own push re-runs this workflow, but the
+# last-tag diff is then empty and nothing happens.
+
+name: release-tags
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: release-tags
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Plan + apply version bumps
+        id: plan
+        run: |
+          set -euo pipefail
+          PLAN="$(bash scripts/release-tags.sh apply)"
+          if [ -z "$PLAN" ]; then
+            echo "No component affected — nothing to release."
+            echo "any=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "any=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "plan<<EOF"
+            echo "$PLAN"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "## Release plan" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "$PLAN" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit bumps and push tags
+        if: steps.plan.outputs.any == 'true'
+        env:
+          PLAN: ${{ steps.plan.outputs.plan }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898208+github-actions[bot]@users.noreply.github.com"
+          git add relay/Cargo.toml relay/Cargo.lock \
+            pi-extension/package.json app/pubspec.yaml
+          SUMMARY="$(echo "$PLAN" | awk '{printf "%s %s, ", $1, $2}')"
+          SUMMARY="${SUMMARY%, }"
+          git commit -m "chore(release): bump $SUMMARY" \
+            -m "Automated by release-tags.yml."
+          git push origin HEAD:main
+          while read -r prefix version; do
+            git tag -a "$prefix-v$version" -m "Release $prefix $version"
+          done <<< "$PLAN"
+          git push origin --tags
+
+      - name: Dispatch release workflows
+        if: steps.plan.outputs.any == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ steps.plan.outputs.plan }}
+        run: |
+          set -euo pipefail
+          while read -r prefix version; do
+            case "$prefix" in
+              relay) gh workflow run docker-relay.yml \
+                       --ref main -f tag="relay-v$version" ;;
+              npm)   gh workflow run npm-publish.yml \
+                       --ref main -f tag="npm-v$version" ;;
+              app)   gh workflow run app-release.yml \
+                       --ref main -f tag="app-v$version" ;;
+            esac
+          done <<< "$PLAN"

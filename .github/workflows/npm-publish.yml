@@ -3,6 +3,16 @@ name: npm publish
 on:
   push:
     tags: ["npm-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da release (ex: npm-v0.1.10); precisa existir"
+        required: true
+
+env:
+  RELEASE_TAG: >
+    ${{ github.event_name == 'workflow_dispatch' &&
+    inputs.tag || github.ref_name }}
 
 jobs:
   publish:
@@ -15,6 +25,8 @@ jobs:
         working-directory: pi-extension
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.RELEASE_TAG }}
       - uses: pnpm/action-setup@v4
         with:
           version: 10
