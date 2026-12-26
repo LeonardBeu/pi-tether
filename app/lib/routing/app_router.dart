@@ -21,7 +21,6 @@ import 'package:app/ui/pairing/viewmodels/pairing_viewmodel.dart';
 import 'package:app/ui/settings/settings_page.dart';
 import 'package:app/ui/settings/viewmodels/settings_viewmodel.dart';
 import 'package:app/ui/sync_required/sync_required_page.dart';
-import 'package:app/ui/update/viewmodels/update_banner_viewmodel.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -290,7 +289,6 @@ GoRouter buildRouter(
                 builder: (ctx, st) => MultiProvider(
                   providers: [
                     ViewmodelProvider<HomeViewModel>(),
-                    ViewmodelProvider<UpdateBannerViewModel>(),
                   ],
                   child: const HomePage(),
                 ),
