@@ -3178,7 +3178,7 @@ describe("/pi-tether set-relay + config", () => {
     await status("", ctx);
 
     const text = (ctx.ui.notify.mock.calls[0]![0]) as string;
-    expect(text).toContain("https://relay-rp1.jacobmoura.work");
+    expect(text).toContain("https://pi-tether.icookie.org");
   });
 
   test("/pi-tether status reflects env override (canonicalized to https://)", async () => {

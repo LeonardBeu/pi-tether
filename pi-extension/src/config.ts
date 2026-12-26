@@ -12,7 +12,7 @@ const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
  * URL has no explicit port and the WebSocket upgrade rides on the same TLS
  * connection as the HTTPS endpoints used by the mesh client.
  */
-export const kDefaultRelayUrl = "https://relay-rp1.jacobmoura.work";
+export const kDefaultRelayUrl = "https://pi-tether.icookie.org";
 
 export type PiTetherConfig = { relay?: string };
 
