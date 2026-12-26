@@ -57,6 +57,15 @@ jobs:
           echo "$PLAN" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Set up deploy key for SSH push
+        if: steps.plan.outputs.any == 'true'
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan github.com >> ~/.ssh/known_hosts
+          git config core.sshCommand "ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes"
+
       - name: Commit bumps and push tags
         if: steps.plan.outputs.any == 'true'
         env:
@@ -72,11 +81,12 @@ jobs:
           SUMMARY="${SUMMARY%, }"
           git commit -m "chore(release): bump $SUMMARY" \
             -m "Automated by release-tags.yml."
-          git push origin HEAD:main
+          # Push via the deploy key over SSH — it is the ruleset bypass actor.
+          git push "git@github.com:${{ github.repository }}" HEAD:main
           while read -r prefix version; do
             git tag -a "$prefix-v$version" -m "Release $prefix $version"
           done <<< "$PLAN"
-          git push origin --tags
+          git push "git@github.com:${{ github.repository }}" --tags
 
       - name: Dispatch release workflows
         if: steps.plan.outputs.any == 'true'
