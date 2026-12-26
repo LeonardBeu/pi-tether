@@ -16,7 +16,7 @@ describe("isValidRelayUrl (strict http(s):// only)", () => {
 
   test("accepts https://", () => {
     expect(isValidRelayUrl("https://relay.example.tld")).toBe(true);
-    expect(isValidRelayUrl("https://relay-rp1.jacobmoura.work")).toBe(true);
+    expect(isValidRelayUrl("https://pi-tether.icookie.org")).toBe(true);
   });
 
   test("rejects ws:// (user must use http:// + auto-convert)", () => {
@@ -91,6 +91,6 @@ describe("toHttpUrl (ws(s):// → http(s)://)", () => {
 describe("kDefaultRelayUrl", () => {
   test("is canonical https:// form (no scheme conversion needed at resolve time)", () => {
     expect(kDefaultRelayUrl).toMatch(/^https:\/\//);
-    expect(kDefaultRelayUrl).toBe("https://relay-rp1.jacobmoura.work");
+    expect(kDefaultRelayUrl).toBe("https://pi-tether.icookie.org");
   });
 });

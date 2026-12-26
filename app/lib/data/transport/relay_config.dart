@@ -25,7 +25,7 @@ import 'package:flutter/foundation.dart';
 
 /// Public community relay (native default). Hardcoded; not configurable at
 /// build time to keep the onboarding flow deterministic.
-const String kDefaultRelayUrl = 'https://relay-rp1.jacobmoura.work';
+const String kDefaultRelayUrl = 'https://pi-tether.icookie.org';
 
 /// Effective default when the user hasn't overridden [Preferences.relayUrl].
 /// On web a self-hosted bundle is served by its own relay, so the page

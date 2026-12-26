@@ -35,7 +35,7 @@ Ordem de resolução (precedência):
 1. `process.env.PI_TETHER_RELAY` — escape hatch pra CI/ops
 2. `~/.pi/remote/config.json` (`{ "relay": "..." }`) — persistido via
    `/pi-tether set-relay <url>`
-3. `kDefaultRelayUrl` (`https://relay-rp1.jacobmoura.work`) — produção
+3. `kDefaultRelayUrl` (`https://pi-tether.icookie.org`) — produção
 
 Slash commands:
 
