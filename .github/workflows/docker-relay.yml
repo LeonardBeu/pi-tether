@@ -39,7 +39,7 @@ jobs:
           context: .
           file: relay/Dockerfile
           push: true
-          # GHCR image paths must be lowercase; repo owner is iCooKie123
+          # GHCR image paths must be lowercase
           tags: |
-            ghcr.io/icookie123/pi-tether/relay:${{ env.RELEASE_TAG }}
-            ghcr.io/icookie123/pi-tether/relay:latest
+            ghcr.io/pi-tether/pi-tether/relay:${{ env.RELEASE_TAG }}
+            ghcr.io/pi-tether/pi-tether/relay:latest

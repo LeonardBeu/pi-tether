@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/iCooKie123/pi-tether/main/branding/logo-full.svg" width="160" alt="Pi Tether logo" />
+  <img src="https://raw.githubusercontent.com/pi-tether/pi-tether/main/branding/logo-full.svg" width="160" alt="Pi Tether logo" />
 </p>
 
 <h1 align="center">Pi Tether</h1>
@@ -309,7 +309,7 @@ keypair authentication, layering a VPN on top means **only your devices** can
 even reach the WebSocket port — defense in depth.
 
 Quick Docker outline (see the
-[relay README](https://github.com/iCooKie123/pi-tether/blob/main/relay/README.md#self-hosted-relay-recommended-for-privacy)
+[relay README](https://github.com/pi-tether/pi-tether/blob/main/relay/README.md#self-hosted-relay-recommended-for-privacy)
 for the full setup, environment variables, and reverse-proxy guidance):
 
 ```bash
@@ -317,7 +317,7 @@ docker run -d \
   --name pi-tether-relay \
   -p 3000:3000 \
   --restart unless-stopped \
-  ghcr.io/icookie123/pi-tether/relay:latest
+  ghcr.io/pi-tether/pi-tether/relay:latest
 ```
 
 Bind the container to your VPN interface, terminate TLS in a reverse proxy,
@@ -645,24 +645,24 @@ other terminal first.
 ## Branding
 
 Official brand assets live in
-[`/branding`](https://github.com/iCooKie123/pi-tether/tree/main/branding) —
+[`/branding`](https://github.com/pi-tether/pi-tether/tree/main/branding) —
 SVG sources for the logo (full, foreground, background, monochrome) plus a
 banner. See the
-[branding README](https://github.com/iCooKie123/pi-tether/blob/main/branding/README.md)
+[branding README](https://github.com/pi-tether/pi-tether/blob/main/branding/README.md)
 for palette and export sizes.
 
 <table>
   <tr>
     <td align="center">
-      <img src="https://raw.githubusercontent.com/iCooKie123/pi-tether/main/branding/logo-full.svg" width="96" alt="logo-full" /><br/>
+      <img src="https://raw.githubusercontent.com/pi-tether/pi-tether/main/branding/logo-full.svg" width="96" alt="logo-full" /><br/>
       <sub><code>logo-full</code></sub>
     </td>
     <td align="center">
-      <img src="https://raw.githubusercontent.com/iCooKie123/pi-tether/main/branding/logo-foreground.svg" width="96" alt="logo-foreground" /><br/>
+      <img src="https://raw.githubusercontent.com/pi-tether/pi-tether/main/branding/logo-foreground.svg" width="96" alt="logo-foreground" /><br/>
       <sub><code>logo-foreground</code></sub>
     </td>
     <td align="center">
-      <img src="https://raw.githubusercontent.com/iCooKie123/pi-tether/main/branding/logo-monochrome.svg" width="96" alt="logo-monochrome" /><br/>
+      <img src="https://raw.githubusercontent.com/pi-tether/pi-tether/main/branding/logo-monochrome.svg" width="96" alt="logo-monochrome" /><br/>
       <sub><code>logo-monochrome</code></sub>
     </td>
   </tr>
@@ -673,10 +673,10 @@ for palette and export sizes.
 ## Links
 
 - Homepage: <https://pi-tether.jacobmoura.work>
-- Source: <https://github.com/iCooKie123/pi-tether>
+- Source: <https://github.com/pi-tether/pi-tether>
 - Pi coding agent: <https://github.com/earendil-works/pi>
-- Relay (self-hosting guide): <https://github.com/iCooKie123/pi-tether/blob/main/relay/README.md>
-- Issues / bugs: <https://github.com/iCooKie123/pi-tether/issues>
+- Relay (self-hosting guide): <https://github.com/pi-tether/pi-tether/blob/main/relay/README.md>
+- Issues / bugs: <https://github.com/pi-tether/pi-tether/issues>
 
 ---
 
