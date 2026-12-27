@@ -84,10 +84,17 @@ class SyncService extends Service {
   bool _historyHasMore = false;
   int _nextHistoryOffset = 0;
   bool _olderPageInFlight = false;
-  // Older-page request ids → the (epk, room) they were asked for, so a
-  // late reply for a previous chat is dropped instead of merged into the
-  // current one.
-  final Map<String, ({String epk, String room, int offset})>
+  // Bumped on every session switch / wipe. Older-page targets carry the
+  // generation they were asked in, so a late reply from a previous
+  // session is dropped even if it targets the same (epk, room) again.
+  int _pagingGeneration = 0;
+
+  // Older-page request ids → the session they were asked for, so a
+  // late reply for a previous chat is dropped instead of merged into
+  // the current one. Entries are removed only when their reply lands;
+  // they are never cleared wholesale (that would reclassify a late
+  // reply as a newest-page reply).
+  final Map<String, ({String epk, String room, int offset, int gen})>
       _olderPageTargets = {};
 
   void _resetHistoryPaging() {
@@ -179,6 +186,7 @@ class SyncService extends Service {
     // the Pi, and Home keeps showing it via the relay's per-room
     // `meta.working` broadcast.
     _resetTurnState();
+    _pagingGeneration++;
     _resetHistoryPaging();
     _activeEpk = epk;
     _activeRoomId = room;
@@ -437,6 +445,7 @@ class SyncService extends Service {
       epk: _activeEpk!,
       room: _activeRoomId,
       offset: _nextHistoryOffset,
+      gen: _pagingGeneration,
     );
     ch.send(
       SessionSync(
@@ -469,10 +478,11 @@ class SyncService extends Service {
       _idToSeq.clear();
       _nextSeq = 0;
       _indexLoaded = true;
+      _pagingGeneration++;
       _resetHistoryPaging();
-      // Session wiped: drop pending older-page targets so a late reply
-      // can't resurrect rows into the empty box.
-      _olderPageTargets.clear();
+      // Session wiped: the generation bump invalidates pending
+      // older-page targets, so a late reply is dropped instead of
+      // resurrecting rows into the empty box.
       final idx = _boxes.sessionsIndexBox();
       await idx.delete(LocalBoxes.sessionKey(epk, room));
     });
@@ -782,9 +792,14 @@ class SyncService extends Service {
     // A reply for a chat we have since left is dropped, not merged.
     final olderTarget = _olderPageTargets.remove(h.inReplyTo);
     final isOlderPage =
-        olderTarget != null && olderTarget.epk == epk && olderTarget.room == room;
+        olderTarget != null &&
+        olderTarget.gen == _pagingGeneration &&
+        olderTarget.epk == epk &&
+        olderTarget.room == room;
     if (olderTarget != null && !isOlderPage) {
-      _olderPageInFlight = false;
+      // Stale reply (previous session / room / wipe). Drop it WITHOUT
+      // clearing _olderPageInFlight: a newer request may be in flight
+      // and its guard must not be released by a stale reply.
       return;
     }
     if (isOlderPage) {
@@ -811,11 +826,12 @@ class SyncService extends Service {
         final existing = [
           for (final v in box.values) MessageRecord.fromJson(_coerce(v)),
         ]..sort((a, b) => a.seq.compareTo(b.seq));
-        final existingKeys = {for (final r in existing) _key(r.role, r.id)};
-        final older = [
-          for (final r in rows)
-            if (!existingKeys.contains(_key(r.role, r.id))) r,
-        ];
+        final seen = {for (final r in existing) _key(r.role, r.id)};
+        final older = <MessageRecord>[];
+        for (final r in rows) {
+          // `seen` also dedupes duplicate keys WITHIN the incoming page.
+          if (seen.add(_key(r.role, r.id))) older.add(r);
+        }
         // An older page with zero NEW rows means the Pi has no older
         // events to give (old extensions ignore `offset` and re-send
         // the newest page) — stop paging instead of re-requesting

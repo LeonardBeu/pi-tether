@@ -800,6 +800,45 @@ void main() {
     s.sync.dispose();
   });
 
+  test('late older-page reply after clearActiveSession is dropped, not '
+      'resurrected into the wiped box', () async {
+    final s = await setup();
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: 'sync-main',
+        sessionStartedAt: 0,
+        events: const [
+          UserInputEvt(ts: 1, id: 'u1', text: 'doomed question'),
+        ],
+        eos: true,
+        truncated: true,
+      ),
+    );
+    await _settle();
+    s.sync.loadOlderHistory();
+    final req = s.ch.sent.whereType<SessionSync>().last;
+
+    await s.sync.clearActiveSession();
+    expect(messages(s.epk), isEmpty);
+
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: req.id,
+        sessionStartedAt: 0,
+        events: const [
+          UserInputEvt(ts: 0, id: 'u0', text: 'resurrection attempt'),
+        ],
+        eos: true,
+        truncated: false,
+      ),
+    );
+    await _settle();
+    expect(messages(s.epk), isEmpty);
+
+    s.conn.dispose();
+    s.sync.dispose();
+  });
+
   test(
     'switching the writer to a new session: a late frame from the OLD '
     "connection is dropped — it neither writes the new box nor appears in the "
