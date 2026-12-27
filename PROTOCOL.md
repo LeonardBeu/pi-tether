@@ -317,6 +317,10 @@ ClientMessage `session_sync` gains `thinking?` (per-sender declaration):
 
 The extension memorizes the capability per peer from the first sync that declares it; `thinking_chunk` goes only to those owners.
 
+### History paging (`offset`)
+
+`session_sync` returns a window of at most `limit` events (server-clamped to `PI_TETHER_SYNC_LIMIT`, default 30). `offset` (default 0) skips that many newest events, so the app pages backwards: `offset: 0` is the newest page; each older page uses `offset += <events returned>`. The reply's `truncated: true` means older events remain beyond the returned window. An offset-0 reply SUBSTITUTES the app's cache; an older-page reply is PREPENDED (dedupe by `(role, id)` — live events arriving between pages shift the window). Old extensions ignore `offset` and always return the newest page, so paging degrades to the previous single-page behaviour.
+
 ServerMessage `thinking_chunk` — reasoning delta of the current turn, same turn binding as `agent_chunk`:
 
 ```jsonc

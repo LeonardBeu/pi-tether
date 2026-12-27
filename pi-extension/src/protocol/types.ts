@@ -185,7 +185,7 @@ export type ClientMessage =
   // content; the extension only emits `thinking_chunk` + thinking history
   // events to declaring senders (old apps would persist every delta as an
   // UnsupportedType error bubble — capability must be learned, not assumed).
-  | { type: "session_sync"; id: string; limit?: number; thinking?: boolean }
+  | { type: "session_sync"; id: string; limit?: number; offset?: number; thinking?: boolean }
   // Plan/28 — Typed app actions on the paired Pi session. Each carries a
   // structured payload (no string parsing) and gets either `action_ok` or
   // `action_error` back. Visible side-effects (chat output, model change

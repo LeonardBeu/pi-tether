@@ -89,11 +89,15 @@ export function _handleSessionSync(
     return;
   }
 
-  // Mirror semantics: always return the last N events. App SUBSTITUTES its
-  // local cache with this response — no delta/since_ts logic.
+  // Mirror semantics: return a window of N events, newest-first anchored.
+  // `offset` (default 0) skips that many newest events so the app can page
+  // backwards: offset 0 → last N; offset N → the N before those. App
+  // SUBSTITUTES its local cache on offset-0 replies and PREPENDS older
+  // pages — no delta/since_ts logic.
   const serverLimit = _getSyncLimit();
   const requested = msg.limit ?? serverLimit;
   const effectiveLimit = Math.min(requested, serverLimit);  // server clamps
+  const offset = Math.max(0, Math.floor(msg.offset ?? 0));
 
   // Plan/73: thinking events replay only for this sender if it declared the
   // capability (in this sync or an earlier one).
@@ -101,8 +105,10 @@ export function _handleSessionSync(
     getMessageBuffer(),
     senderId !== null && _thinkingCapablePeers.has(senderId),
   );
-  const slice = effectiveLimit > 0 ? allEvents.slice(-effectiveLimit) : [];
-  const truncated = allEvents.length > effectiveLimit;
+  const end = Math.max(0, allEvents.length - offset);
+  const start = Math.max(0, end - effectiveLimit);
+  const slice = effectiveLimit > 0 ? allEvents.slice(start, end) : [];
+  const truncated = start > 0;
 
   sender.send({
     type: "session_history",

@@ -404,6 +404,8 @@ class ChatPage extends StatelessWidget {
           messages: visible,
           streaming: streaming,
           onDecide: (id, decision) => vm.approveTool(id, decision),
+          onLoadOlder: vm.loadOlderHistory,
+          hasMore: vm.historyHasMore,
         );
       }(),
     };
@@ -566,19 +568,56 @@ class ChatPage extends StatelessWidget {
 
 // ---------------------------------------------------------------------------
 
-class _MessageList extends StatelessWidget {
+class _MessageList extends StatefulWidget {
   final List<ChatMessage> messages;
   final StreamingMessage? streaming;
   final void Function(String, ApproveDecision) onDecide;
+  final VoidCallback onLoadOlder;
+  final bool hasMore;
 
   const _MessageList({
     required this.messages,
     required this.streaming,
     required this.onDecide,
+    required this.onLoadOlder,
+    required this.hasMore,
   });
 
   @override
+  State<_MessageList> createState() => _MessageListState();
+}
+
+class _MessageListState extends State<_MessageList> {
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_onScroll);
+  }
+
+  @override
+  void dispose() {
+    _scroll
+      ..removeListener(_onScroll)
+      ..dispose();
+    super.dispose();
+  }
+
+  // `reverse: true` puts offset 0 at the bottom (newest) and
+  // maxScrollExtent at the top (oldest). Near the top, page one older
+  // batch from the Pi; SyncService dedupes and no-ops while a page is
+  // in flight, so firing repeatedly on scroll is safe.
+  void _onScroll() {
+    if (!widget.hasMore || !_scroll.hasClients) return;
+    final pos = _scroll.position;
+    if (pos.pixels >= pos.maxScrollExtent - 120) widget.onLoadOlder();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final messages = widget.messages;
+    final streaming = widget.streaming;
     final itemCount = messages.length + (streaming != null ? 1 : 0);
 
     // `reverse: true` anchors the viewport to the bottom (offset 0 = newest)
@@ -586,6 +625,7 @@ class _MessageList extends StatelessWidget {
     // needed. The previous animateTo-on-every-rebuild fought this and caused
     // overlapping animations (flicker / runaway scroll) during streaming.
     return ListView.separated(
+      controller: _scroll,
       reverse: true,
       padding: const EdgeInsets.fromLTRB(16, 18, 16, 12),
       itemCount: itemCount,
@@ -610,7 +650,8 @@ class _MessageList extends StatelessWidget {
           child: switch (msg) {
             UserMsg() => UserBubble(msg),
             AssistantMsg() => AssistantBubble(msg),
-            ToolEvent() => ToolRequestCard(tool: msg, onDecide: onDecide),
+            ToolEvent() =>
+                ToolRequestCard(tool: msg, onDecide: widget.onDecide),
             CompactionMsg() => CompactionBubble(msg),
             // Plan/73 — reasoning box attached to the turn (dimmed, tap to
             // collapse; content visible by default).

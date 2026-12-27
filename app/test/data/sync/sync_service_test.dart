@@ -656,6 +656,62 @@ void main() {
     s.sync.dispose();
   });
 
+  test('older history page is PREPENDED on scroll-to-top (offset paging), '
+      'deduped against the loaded page', () async {
+    final s = await setup();
+
+    // Newest page, truncated: older events exist.
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: 'sync-newest',
+        sessionStartedAt: 0,
+        events: const [
+          UserInputEvt(ts: 3, id: 'u2', text: 'newer question'),
+          AgentMessageEvt(ts: 4, inReplyTo: 'a2', text: 'newer answer'),
+        ],
+        eos: true,
+        truncated: true,
+      ),
+    );
+    await _settle();
+    expect(messages(s.epk).map((r) => r.text), [
+      'newer question',
+      'newer answer',
+    ]);
+    expect(s.sync.historyHasMore, isTrue);
+
+    s.sync.loadOlderHistory();
+    final req = s.ch.sent.whereType<SessionSync>().last;
+    expect(req.limit, 30);
+    expect(req.offset, 2); // right after the 2 loaded events
+
+    // Older page — includes u2 again (window shifted by a live event).
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: req.id,
+        sessionStartedAt: 0,
+        events: const [
+          UserInputEvt(ts: 1, id: 'u1', text: 'older question'),
+          AgentMessageEvt(ts: 2, inReplyTo: 'a1', text: 'older answer'),
+          UserInputEvt(ts: 3, id: 'u2', text: 'newer question'),
+        ],
+        eos: true,
+        truncated: false,
+      ),
+    );
+    await _settle();
+    expect(messages(s.epk).map((r) => r.text), [
+      'older question',
+      'older answer',
+      'newer question', // deduped: exactly one copy
+      'newer answer',
+    ]);
+    expect(s.sync.historyHasMore, isFalse);
+
+    s.conn.dispose();
+    s.sync.dispose();
+  });
+
   test(
     'switching the writer to a new session: a late frame from the OLD '
     "connection is dropped — it neither writes the new box nor appears in the "
