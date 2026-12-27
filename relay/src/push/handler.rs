@@ -310,7 +310,7 @@ pub async fn push_test(
     let encoded = serde_json::to_vec(&frame)
         .map(|bytes| B64.encode(bytes))
         .unwrap_or_default();
-    match should_notify(&q.peer_id, &encoded) {
+    match should_notify(&q.peer_id, None, &encoded) {
         Some(payload) => {
             spawn_notify(push, sender, q.peer_id.clone(), payload);
             (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()

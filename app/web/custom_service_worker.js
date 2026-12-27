@@ -12,7 +12,8 @@
 // worker here is the long-lived one).
 //
 // Wire contract (relay /push/*):
-//   push payload: {"title":"Pi Tether","body":"...","tag":"peer:<id>"}
+//   push payload: {"title":"Pi Tether","body":"...","tag":"peer:<sender>:<room>"}
+//   (constant per chat, so a new push replaces the previous one)
 'use strict';
 
 self.addEventListener('install', () => {
@@ -34,6 +35,12 @@ self.addEventListener('push', (event) => {
   const options = {
     body: payload.body || '',
     tag: payload.tag || 'pitether',
+    // Same-tag replacements must re-alert (sound/vibration); the default
+    // renotify:false makes only the first push audible and the rest
+    // silent replacements. Platform support varies — Chrome Android
+    // honours it; elsewhere this is best-effort.
+    renotify: true,
+    vibrate: [200, 100, 200],
   };
   const showing = self.registration.showNotification(title, options);
   // Echo every push to all clients ('push-received') — harness assertion
