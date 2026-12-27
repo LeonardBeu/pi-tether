@@ -784,7 +784,7 @@ class SyncService extends Service {
       _olderPageInFlight = false;
       // Next offset from THIS page's requested offset — a reconnect
       // newest-page reply may have reset the counter in the meantime.
-      _nextHistoryOffset = olderTarget!.offset + h.events.length;
+      _nextHistoryOffset = olderTarget.offset + h.events.length;
       _historyHasMore = h.truncated;
     } else {
       _nextHistoryOffset = h.events.length;
