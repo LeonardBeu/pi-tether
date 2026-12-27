@@ -94,7 +94,11 @@ class SyncService extends Service {
     _historyHasMore = false;
     _nextHistoryOffset = 0;
     _olderPageInFlight = false;
-    _olderPageTargets.clear();
+    // NOTE: _olderPageTargets is NOT cleared here. A late older-page
+    // reply for the previous chat must still find its target so
+    // _applyHistory can drop it by (epk, room) mismatch — clearing
+    // would make it look like a newest-page reply and substitute the
+    // new chat's cache with the old chat's events.
   }
 
   // Whether the active session's agent is currently producing a reply. Spans
@@ -466,6 +470,9 @@ class SyncService extends Service {
       _nextSeq = 0;
       _indexLoaded = true;
       _resetHistoryPaging();
+      // Session wiped: drop pending older-page targets so a late reply
+      // can't resurrect rows into the empty box.
+      _olderPageTargets.clear();
       final idx = _boxes.sessionsIndexBox();
       await idx.delete(LocalBoxes.sessionKey(epk, room));
     });
@@ -809,6 +816,11 @@ class SyncService extends Service {
           for (final r in rows)
             if (!existingKeys.contains(_key(r.role, r.id))) r,
         ];
+        // An older page with zero NEW rows means the Pi has no older
+        // events to give (old extensions ignore `offset` and re-send
+        // the newest page) — stop paging instead of re-requesting
+        // forever on every scroll-to-top.
+        if (older.isEmpty) _historyHasMore = false;
         desired = [
           for (var i = 0; i < older.length; i++) older[i].copyWith(seq: i),
           for (var j = 0; j < existing.length; j++)

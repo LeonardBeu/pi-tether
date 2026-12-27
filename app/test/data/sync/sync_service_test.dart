@@ -712,6 +712,94 @@ void main() {
     s.sync.dispose();
   });
 
+  test('older page with only already-loaded rows stops paging ' '(old extension ignores offset and re-sends the newest page)',
+      () async {
+    final s = await setup();
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: 'sync-newest',
+        sessionStartedAt: 0,
+        events: const [
+          UserInputEvt(ts: 1, id: 'u1', text: 'only question'),
+          AgentMessageEvt(ts: 2, inReplyTo: 'a1', text: 'only answer'),
+        ],
+        eos: true,
+        truncated: true,
+      ),
+    );
+    await _settle();
+    expect(s.sync.historyHasMore, isTrue);
+
+    s.sync.loadOlderHistory();
+    final req = s.ch.sent.whereType<SessionSync>().last;
+    // Old extension: same newest page back, still truncated.
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: req.id,
+        sessionStartedAt: 0,
+        events: const [
+          UserInputEvt(ts: 1, id: 'u1', text: 'only question'),
+          AgentMessageEvt(ts: 2, inReplyTo: 'a1', text: 'only answer'),
+        ],
+        eos: true,
+        truncated: true,
+      ),
+    );
+    await _settle();
+    expect(messages(s.epk), hasLength(2)); // no duplicates
+    expect(
+      s.sync.historyHasMore,
+      isFalse,
+      reason: 'zero new rows → stop paging, do not loop on scroll',
+    );
+
+    s.conn.dispose();
+    s.sync.dispose();
+  });
+
+  test('late older-page reply after switching rooms is dropped, not '
+      'substituted into the new chat', () async {
+    final s = await setup();
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: 'sync-main',
+        sessionStartedAt: 0,
+        events: const [
+          UserInputEvt(ts: 1, id: 'u1', text: 'main question'),
+        ],
+        eos: true,
+        truncated: true,
+      ),
+    );
+    await _settle();
+    s.sync.loadOlderHistory();
+    final req = s.ch.sent.whereType<SessionSync>().last;
+
+    // User switches to another room before the older page comes back.
+    await s.sync.activate(s.epk, 'other');
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: req.id,
+        sessionStartedAt: 0,
+        events: const [
+          UserInputEvt(ts: 0, id: 'u0', text: 'stale older event'),
+        ],
+        eos: true,
+        truncated: false,
+      ),
+    );
+    await _settle();
+    expect(
+      LocalBoxes().openMsgsBox(s.epk, 'other').values,
+      isEmpty,
+      reason: 'stale page must not land in the new room',
+    );
+    expect(messages(s.epk).map((r) => r.text), ['main question']);
+
+    s.conn.dispose();
+    s.sync.dispose();
+  });
+
   test(
     'switching the writer to a new session: a late frame from the OLD '
     "connection is dropped — it neither writes the new box nor appears in the "
