@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { completeFiles } from "./file_completion.js";
+import { buildFdPathQuery, completeFiles } from "./file_completion.js";
 
 let root: string | null = null;
 
@@ -68,5 +68,40 @@ describe("completeFiles (prefix fallback)", () => {
   test("missing directory returns empty", async () => {
     const cwd = makeTree();
     expect(await completeFiles(cwd, "nope/x", null)).toEqual([]);
+  });
+
+  test("trailing slash falls back to prefix listing when fd is unusable", async () => {
+    const cwd = makeTree();
+    // A nonexistent fd path makes runFd fail; the trailing-slash guard in
+    // completeWithFd (empty fdQuery) must also keep it on prefix mode.
+    const suggestions = await completeFiles(cwd, "src/", "/nope/fd");
+    expect(suggestions.map((s) => s.path)).toEqual([
+      "src/lib/",
+      "src/index.ts",
+      "src/main.ts",
+    ]);
+  });
+
+  test("fd failure falls back to prefix listing for plain queries", async () => {
+    const cwd = makeTree();
+    const suggestions = await completeFiles(cwd, "src/i", "/nope/fd");
+    expect(suggestions).toEqual([
+      { path: "src/index.ts", is_dir: false, label: "index.ts" },
+    ]);
+  });
+});
+
+describe("buildFdPathQuery", () => {
+  test("escapes regex metacharacters in no-slash queries", () => {
+    expect(buildFdPathQuery("foo(")).toBe("foo\\(");
+    expect(buildFdPathQuery("a+b.txt")).toBe("a\\+b\\.txt");
+  });
+
+  test("joins path segments with a separator class", () => {
+    expect(buildFdPathQuery("src/index.ts")).toBe("src[\\\\/]index\\.ts");
+  });
+
+  test("trailing slash requires the separator after the last segment", () => {
+    expect(buildFdPathQuery("src/")).toBe("src[\\\\/]");
   });
 });

@@ -44,6 +44,11 @@ class FileCompletionRepository extends Repository
     _msgSub?.cancel();
     _msgSub = null;
     if (s is StatusOnline) {
+      // Channel replacement while staying online: pending requests were
+      // sent on the old channel and will never be answered.
+      if (_channel != null && !identical(_channel, s.channel)) {
+        _failAllPending();
+      }
       _channel = s.channel;
       _msgSub = s.channel.serverMessages.listen(
         _onMessage,
@@ -101,8 +106,19 @@ class FileCompletionRepository extends Repository
       }
     });
     _pending[id] = _Pending(completer: completer, timeout: timer);
+    // Fire-and-forget: awaiting a send that never settles would hang this
+    // future even after the timeout completes the pending entry. Send
+    // failures (sync throw or async error) fail the pending entry instead.
     try {
-      await ch.send(FileComplete(id: id, query: query));
+      unawaited(
+        ch.send(FileComplete(id: id, query: query)).catchError((Object _) {
+          timer.cancel();
+          _pending.remove(id);
+          if (!completer.isCompleted) {
+            completer.complete(const <FileSuggestion>[]);
+          }
+        }),
+      );
     } catch (_) {
       timer.cancel();
       _pending.remove(id);

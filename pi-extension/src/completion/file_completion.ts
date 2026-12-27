@@ -27,9 +27,11 @@ function escapeRegex(value: string): string {
 }
 
 /** Build the `fd` pattern for a (possibly path-like) query. Ported from pi-tui. */
-function buildFdPathQuery(query: string): string {
+export function buildFdPathQuery(query: string): string {
   const normalized = toDisplayPath(query);
-  if (!normalized.includes("/")) return normalized;
+  // Escape so a query like `foo(` is a literal substring, not a regex error
+  // that makes fd fail and silently drops us to the prefix fallback.
+  if (!normalized.includes("/")) return escapeRegex(normalized);
   const hasTrailingSeparator = normalized.endsWith("/");
   const trimmed = normalized.replace(/^\/+|\/+$/g, "");
   if (!trimmed) return normalized;
@@ -38,6 +40,11 @@ function buildFdPathQuery(query: string): string {
   let pattern = segments.join("[\\\\/]");
   if (hasTrailingSeparator) pattern += "[\\\\/]";
   return pattern;
+}
+
+/** Absolute path: POSIX root or a Windows drive (`C:/...`). */
+function isAbsolutePath(p: string): boolean {
+  return p.startsWith("/") || /^[A-Za-z]:\//.test(p);
 }
 
 function expandHomePath(p: string): string {
@@ -76,7 +83,7 @@ function resolveScopedQuery(cwd: string, rawQuery: string): ScopedQuery | null {
   const query = normalized.slice(slashIndex + 1);
   let baseDir: string;
   if (displayBase.startsWith("~/")) baseDir = expandHomePath(displayBase);
-  else if (displayBase.startsWith("/")) baseDir = displayBase;
+  else if (isAbsolutePath(displayBase)) baseDir = displayBase;
   else baseDir = join(cwd, displayBase);
   try {
     if (!statSync(baseDir).isDirectory()) return null;
@@ -113,7 +120,7 @@ function runFd(baseDir: string, fdPath: string, query: string): Promise<FdEntry[
       "--exclude", ".git/**",
     ];
     if (toDisplayPath(query).includes("/")) args.push("--full-path");
-    if (query) args.push(buildFdPathQuery(query));
+    if (query) args.push("--", buildFdPathQuery(query));
     const child = spawn(fdPath, args, { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let settled = false;
@@ -154,6 +161,9 @@ async function completeWithFd(cwd: string, query: string, fdPath: string): Promi
   const scoped = resolveScopedQuery(cwd, query);
   const baseDir = scoped?.baseDir ?? cwd;
   const fdQuery = scoped?.query ?? query;
+  // Trailing-slash query (`src/`): an empty fd pattern would list the whole
+  // tree recursively with flat scores. Fall back to prefix listing instead.
+  if (fdQuery === "") return null;
   const entries = await runFd(baseDir, fdPath, fdQuery);
   if (entries === null) return null;
   const scored = entries
@@ -185,14 +195,14 @@ function completeWithPrefix(cwd: string, rawPrefix: string): FileSuggestion[] {
       rawPrefix === "" || rawPrefix === "./" || rawPrefix === "../" ||
       rawPrefix === "~" || rawPrefix === "~/" || rawPrefix === "/";
     if (isRootPrefix || rawPrefix.endsWith("/")) {
-      searchDir = rawPrefix.startsWith("~") || expandedPrefix.startsWith("/")
+      searchDir = rawPrefix.startsWith("~") || isAbsolutePath(expandedPrefix)
         ? expandedPrefix
         : join(cwd, expandedPrefix);
       searchPrefix = "";
     } else {
       const dir = dirname(expandedPrefix);
       const file = basename(expandedPrefix);
-      searchDir = rawPrefix.startsWith("~") || expandedPrefix.startsWith("/")
+      searchDir = rawPrefix.startsWith("~") || isAbsolutePath(expandedPrefix)
         ? dir
         : join(cwd, dir);
       searchPrefix = file;
@@ -216,7 +226,7 @@ function completeWithPrefix(cwd: string, rawPrefix: string): FileSuggestion[] {
           const homeRelativeDir = rawPrefix.slice(2);
           const dir = dirname(homeRelativeDir);
           relativePath = `~/${dir === "." ? entry.name : join(dir, entry.name)}`;
-        } else if (rawPrefix.startsWith("/")) {
+        } else if (isAbsolutePath(rawPrefix)) {
           const dir = dirname(rawPrefix);
           relativePath = dir === "/" ? `/${entry.name}` : `${dir}/${entry.name}`;
         } else {

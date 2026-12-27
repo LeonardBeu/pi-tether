@@ -120,6 +120,12 @@ class _InputBarState extends State<InputBar> {
   int _tokenStart = -1;
   Timer? _completeDebounce;
   int _completeGen = 0;
+  // Token text inserted by _applySuggestion for a file (not a directory).
+  // The controller listener fires synchronously on insertion, so suppress
+  // the re-query for exactly this token — otherwise the popup reopens on
+  // the just-inserted file and the next Enter accepts instead of sending.
+  String? _appliedFileToken;
+  int _appliedFileStart = -1;
   // True while the hold-to-talk gesture is active. Lets `_beginVoice` tell
   // whether the user is still holding once `startRecording` resolves — if not
   // (the permission prompt ended the hold), the recording is discarded.
@@ -151,6 +157,16 @@ class _InputBarState extends State<InputBar> {
     if (!identical(old.voice, widget.voice)) {
       _transcriptSub?.cancel();
       _subscribeTranscripts();
+    }
+    // Completion is gated on the callback + enabled state; when either
+    // goes away, drop any pending query and visible suggestions.
+    if (!identical(old.onCompleteFiles, widget.onCompleteFiles) ||
+        old.disabled != widget.disabled) {
+      if (widget.onCompleteFiles == null || widget.disabled) {
+        _clearSuggestions();
+      } else {
+        _scheduleCompletion();
+      }
     }
   }
 
@@ -204,11 +220,43 @@ class _InputBarState extends State<InputBar> {
     while (start > 0 && !_tokenDelimiters.contains(text[start - 1])) {
       start--;
     }
+    // `\"` is a delimiter, but `\"` right after `@` opens a quoted path
+    // (`@\"my file.ts\"`) — step over it so the token still starts at `@`.
+    if (start > 0 &&
+        text[start - 1] == '"' &&
+        start >= 2 &&
+        text[start - 2] == '@' &&
+        (start - 2 == 0 || _tokenDelimiters.contains(text[start - 3]))) {
+      start -= 2;
+    }
     if (start >= cursor || text[start] != '@') return null;
     if (start > 0 && !_tokenDelimiters.contains(text[start - 1])) return null;
     var query = text.substring(start + 1, cursor);
     if (query.startsWith('"')) query = query.substring(1);
     return (start: start, query: query);
+  }
+
+  /// End of the `@token` that starts at [start], scanning forward from
+  /// [from] (the caret). A closing `\"` is included; other delimiters end
+  /// the token. Used so accepting a suggestion replaces the whole token
+  /// even when the caret sits mid-token.
+  int _tokenEnd(int start, int from) {
+    final text = _controller.text;
+    var end = from.clamp(start, text.length);
+    while (end < text.length) {
+      final ch = text[end];
+      if (ch == '"') {
+        // Closing quote of a quoted path — include it and stop.
+        if (text.substring(start + 1, end).contains('"')) {
+          end++;
+          break;
+        }
+        break;
+      }
+      if (_tokenDelimiters.contains(ch)) break;
+      end++;
+    }
+    return end;
   }
 
   void _clearSuggestions() {
@@ -223,12 +271,36 @@ class _InputBarState extends State<InputBar> {
 
   void _scheduleCompletion() {
     _completeDebounce?.cancel();
-    final active = widget.onCompleteFiles != null && !widget.disabled
-        ? _activeMention()
-        : null;
+    // Capture the callback now: the parent may rebuild with a null one
+    // before the debounce fires, and `widget.onCompleteFiles!` would throw.
+    final callback = widget.onCompleteFiles;
+    if (callback == null || widget.disabled) {
+      _clearSuggestions();
+      return;
+    }
+    final active = _activeMention();
     if (active == null) {
       _clearSuggestions();
       return;
+    }
+    // Just-inserted file token: don't re-query it (see _appliedFileToken).
+    // Clear on any further edit — the token text no longer matches.
+    if (_appliedFileToken != null &&
+        active.start == _appliedFileStart &&
+        _controller.text.substring(
+              active.start,
+              _tokenEnd(active.start, _controller.selection.start),
+            ) ==
+            _appliedFileToken) {
+      _appliedFileToken = null;
+      _clearSuggestions();
+      return;
+    }
+    _appliedFileToken = null;
+    // Drop previous results immediately so a stale list is never
+    // selectable while the new query debounces.
+    if (_suggestions.isNotEmpty) {
+      setState(() => _suggestions = const []);
     }
     final gen = ++_completeGen;
     _completeDebounce = Timer(const Duration(milliseconds: 120), () async {
@@ -237,7 +309,7 @@ class _InputBarState extends State<InputBar> {
       if (current == null || current.start != active.start || current.query != active.query) {
         return;
       }
-      final results = await widget.onCompleteFiles!(active.query);
+      final results = await callback(active.query);
       if (!mounted || gen != _completeGen) return;
       // Drop stale replies if the caret moved on meanwhile.
       final still = _activeMention();
@@ -256,16 +328,27 @@ class _InputBarState extends State<InputBar> {
     final sel = _controller.selection;
     if (!sel.isValid || _tokenStart < 0) return;
     final text = _controller.text;
-    final end = sel.start.clamp(_tokenStart, text.length);
+    // Replace the whole token, not just up to the caret: a mid-token
+    // caret must not leave the trailing suffix behind.
+    final end = _tokenEnd(_tokenStart, sel.start);
     final path = suggestion.path;
     final insertion = path.contains(' ') ? '@"$path"' : '@$path';
+    // Set suppression BEFORE assigning the controller value — the
+    // listener fires synchronously and would otherwise re-query.
+    if (suggestion.isDir) {
+      _appliedFileToken = null;
+    } else {
+      _appliedFileToken = insertion;
+      _appliedFileStart = _tokenStart;
+    }
     final next = text.replaceRange(_tokenStart, end, insertion);
     _controller.value = TextEditingValue(
       text: next,
       selection: TextSelection.collapsed(offset: _tokenStart + insertion.length),
     );
     // For directories the trailing `/` keeps the popup open: _onTextChange
-    // re-queries and drills in.
+    // re-queries and drills in. For files the suppression above keeps the
+    // popup closed so the next Enter sends.
     _focusNode.requestFocus();
   }
 
@@ -313,9 +396,13 @@ class _InputBarState extends State<InputBar> {
         });
         return KeyEventResult.handled;
       }
-      if (key == LogicalKeyboardKey.tab ||
-          key == LogicalKeyboardKey.enter ||
-          key == LogicalKeyboardKey.numpadEnter) {
+      // Shift+Enter keeps its newline meaning even with the popup open.
+      final isAcceptKey =
+          key == LogicalKeyboardKey.tab ||
+          ((key == LogicalKeyboardKey.enter ||
+                  key == LogicalKeyboardKey.numpadEnter) &&
+              !HardwareKeyboard.instance.isShiftPressed);
+      if (isAcceptKey) {
         _applySuggestion(_suggestions[_suggestionIndex]);
         return KeyEventResult.handled;
       }
