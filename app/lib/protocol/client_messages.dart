@@ -352,3 +352,15 @@ class ListModels extends ClientMessage {
   Map<String, dynamic> toJson() => {'type': 'list_models', 'id': id};
 }
 
+/// Remote @-file completion request. [query] is the raw text typed after
+/// `@` (no `@`, no quotes). The Pi replies with a `file_suggestions`
+/// message correlated by [id].
+class FileComplete extends ClientMessage {
+  final String id;
+  final String query;
+  FileComplete({required this.id, required this.query});
+
+  @override
+  Map<String, dynamic> toJson() => {'type': 'file_complete', 'id': id, 'query': query};
+}
+

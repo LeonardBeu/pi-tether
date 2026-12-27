@@ -87,6 +87,49 @@ class ModelsList extends ServerMessage {
   }
 }
 
+/// One remote @-file completion candidate. Mirrors `FileSuggestion` in
+/// `pi-extension/src/protocol/types.ts`. [path] is the text to insert
+/// after `@` (directories carry a trailing `/`); [label] is the
+/// basename shown bold in the picker.
+class FileSuggestion {
+  final String path;
+  final bool isDir;
+  final String label;
+  const FileSuggestion({required this.path, required this.isDir, required this.label});
+
+  factory FileSuggestion.fromJson(Map<String, dynamic> j) => FileSuggestion(
+    path: j['path'] as String,
+    isDir: (j['is_dir'] as bool?) ?? false,
+    label: (j['label'] as String?) ?? '',
+  );
+
+  Map<String, dynamic> toJson() => {'path': path, 'is_dir': isDir, 'label': label};
+
+  @override
+  bool operator ==(Object other) =>
+      other is FileSuggestion && other.path == path && other.isDir == isDir && other.label == label;
+
+  @override
+  int get hashCode => Object.hash(path, isDir, label);
+}
+
+/// Reply to `file_complete` — @-file candidates from the Pi's cwd.
+class FileSuggestions extends ServerMessage {
+  final String inReplyTo;
+  final List<FileSuggestion> suggestions;
+  FileSuggestions({required this.inReplyTo, required this.suggestions});
+
+  factory FileSuggestions.fromJson(Map<String, dynamic> j) {
+    final list = (j['suggestions'] as List<dynamic>? ?? const <dynamic>[])
+        .map((e) => FileSuggestion.fromJson(e as Map<String, dynamic>))
+        .toList();
+    return FileSuggestions(
+      inReplyTo: j['in_reply_to'] as String,
+      suggestions: list,
+    );
+  }
+}
+
 class Bye extends ServerMessage {
   final ByeReason reason;
 

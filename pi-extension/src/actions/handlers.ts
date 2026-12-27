@@ -27,6 +27,7 @@ import type {
   WireModel,
   ActionName,
 } from "../protocol/types.js";
+import { completeFiles } from "../completion/file_completion.js";
 
 /**
  * Structural subset of the SDK's `Model<Api>` interface (defined in
@@ -266,6 +267,33 @@ export async function handleModelSet(
     // must not throw, so a failed settings write never fails the model change.
     onPersist?.(model.provider, model.id);
   });
+}
+
+type FileCompleteMsg = Extract<ClientMessage, { type: "file_complete" }>;
+
+/** Remote @-file completion. Searches from the session `cwd` (the Pi
+ * process cwd — rooms are keyed by it) and replies with
+ * `file_suggestions`; on failure replies with an `error` so the app
+ * hides the popup instead of hanging. */
+export async function handleFileComplete(
+  sender: ActionReplySender,
+  msg: FileCompleteMsg,
+): Promise<void> {
+  try {
+    const suggestions = await completeFiles(process.cwd(), msg.query);
+    sender.send({
+      type: "file_suggestions",
+      in_reply_to: msg.id,
+      suggestions,
+    });
+  } catch (e) {
+    sender.send({
+      type: "error",
+      in_reply_to: msg.id,
+      code: "internal_error",
+      message: e instanceof Error ? e.message : String(e),
+    });
+  }
 }
 
 export function handleListModels(

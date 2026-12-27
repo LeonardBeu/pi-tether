@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:app/data/images/image_picker_service.dart';
+import 'package:app/protocol/protocol.dart';
 import 'package:app/domain/session_state.dart';
 import 'package:app/ui/chat/attachment/states/attachment_state.dart';
 import 'package:app/ui/chat/attachment/viewmodels/attachment_viewmodel.dart';
@@ -69,6 +70,13 @@ class InputBar extends StatefulWidget {
   /// button (offline/streaming); vision/has-image gating is internal.
   final VoidCallback? onOpenAttach;
 
+  /// Remote @-file completion. When set, typing an `@token` shows a
+  /// suggestion popup; picking one (tap, Tab, or Enter) inserts
+  /// `@<path>` (quoted when the path contains a space). The message is
+  /// sent as plain text — the Pi/model reads the file itself, like the
+  /// TUI. Null disables the popup.
+  final Future<List<FileSuggestion>> Function(String query)? onCompleteFiles;
+
   const InputBar({
     super.key,
     required this.onSend,
@@ -84,6 +92,7 @@ class InputBar extends StatefulWidget {
     this.onVoiceHint,
     this.attachment,
     this.onOpenAttach,
+    this.onCompleteFiles,
     this.disabled = false,
     this.streaming = false,
   });
@@ -104,6 +113,13 @@ class _InputBarState extends State<InputBar> {
   late final FocusNode _focusNode = FocusNode(onKeyEvent: _onComposerKey);
   bool _empty = true;
   bool _cancelArmed = false;
+
+  // Remote @-file completion state.
+  List<FileSuggestion> _suggestions = const [];
+  int _suggestionIndex = 0;
+  int _tokenStart = -1;
+  Timer? _completeDebounce;
+  int _completeGen = 0;
   // True while the hold-to-talk gesture is active. Lets `_beginVoice` tell
   // whether the user is still holding once `startRecording` resolves — if not
   // (the permission prompt ended the hold), the recording is discarded.
@@ -152,6 +168,7 @@ class _InputBarState extends State<InputBar> {
 
   void _onTextChange() {
     widget.onDraftChanged?.call(_controller.text);
+    _scheduleCompletion();
     final next = _controller.text.isEmpty;
     if (next == _empty) return;
     setState(() {
@@ -161,6 +178,7 @@ class _InputBarState extends State<InputBar> {
 
   @override
   void dispose() {
+    _completeDebounce?.cancel();
     _transcriptSub?.cancel();
     _controller.removeListener(_onTextChange);
     _controller.dispose();
@@ -168,7 +186,93 @@ class _InputBarState extends State<InputBar> {
     super.dispose();
   }
 
+  // --- remote @-file completion -------------------------------------------
+
+  /// Delimiters that end an `@token` (mirrors pi-tui's PATH_DELIMITERS
+  /// plus newline).
+  static const _tokenDelimiters = {' ', '\t', '"', "'", '=', '\n'};
+
+  /// The `@token` ending at the caret, if the caret sits inside one.
+  /// Returns `(start, query)` — start is the index of `@`, query is the
+  /// raw text after `@` (leading quote stripped for `@"...` forms).
+  ({int start, String query})? _activeMention() {
+    final sel = _controller.selection;
+    if (!sel.isValid) return null;
+    final text = _controller.text;
+    final cursor = sel.start.clamp(0, text.length);
+    var start = cursor;
+    while (start > 0 && !_tokenDelimiters.contains(text[start - 1])) {
+      start--;
+    }
+    if (start >= cursor || text[start] != '@') return null;
+    if (start > 0 && !_tokenDelimiters.contains(text[start - 1])) return null;
+    var query = text.substring(start + 1, cursor);
+    if (query.startsWith('"')) query = query.substring(1);
+    return (start: start, query: query);
+  }
+
+  void _clearSuggestions() {
+    _completeDebounce?.cancel();
+    _completeGen++;
+    if (_suggestions.isEmpty) return;
+    setState(() {
+      _suggestions = const [];
+      _tokenStart = -1;
+    });
+  }
+
+  void _scheduleCompletion() {
+    _completeDebounce?.cancel();
+    final active = widget.onCompleteFiles != null && !widget.disabled
+        ? _activeMention()
+        : null;
+    if (active == null) {
+      _clearSuggestions();
+      return;
+    }
+    final gen = ++_completeGen;
+    _completeDebounce = Timer(const Duration(milliseconds: 120), () async {
+      if (!mounted || gen != _completeGen) return;
+      final current = _activeMention();
+      if (current == null || current.start != active.start || current.query != active.query) {
+        return;
+      }
+      final results = await widget.onCompleteFiles!(active.query);
+      if (!mounted || gen != _completeGen) return;
+      // Drop stale replies if the caret moved on meanwhile.
+      final still = _activeMention();
+      if (still == null || still.start != active.start || still.query != active.query) {
+        return;
+      }
+      setState(() {
+        _suggestions = results;
+        _suggestionIndex = 0;
+        _tokenStart = active.start;
+      });
+    });
+  }
+
+  void _applySuggestion(FileSuggestion suggestion) {
+    final sel = _controller.selection;
+    if (!sel.isValid || _tokenStart < 0) return;
+    final text = _controller.text;
+    final end = sel.start.clamp(_tokenStart, text.length);
+    final path = suggestion.path;
+    final insertion = path.contains(' ') ? '@"$path"' : '@$path';
+    final next = text.replaceRange(_tokenStart, end, insertion);
+    _controller.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: _tokenStart + insertion.length),
+    );
+    // For directories the trailing `/` keeps the popup open: _onTextChange
+    // re-queries and drills in.
+    _focusNode.requestFocus();
+  }
+
+  bool get _popupOpen => _suggestions.isNotEmpty && !widget.disabled;
+
   void _submit() {
+    _clearSuggestions();
     final text = _controller.text.trim();
     // Plan/30 — an attached image makes an empty-caption send valid.
     final hasImage = widget.attachment?.hasImage ?? false;
@@ -192,6 +296,34 @@ class _InputBarState extends State<InputBar> {
   /// composer button, exactly as before.
   KeyEventResult _onComposerKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    // @-file popup takes precedence over submit: Tab/Enter accept the
+    // highlighted suggestion, arrows move, Escape dismisses.
+    if (_popupOpen) {
+      final key = event.logicalKey;
+      if (key == LogicalKeyboardKey.arrowDown) {
+        setState(() {
+          _suggestionIndex = (_suggestionIndex + 1) % _suggestions.length;
+        });
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowUp) {
+        setState(() {
+          _suggestionIndex =
+              (_suggestionIndex - 1 + _suggestions.length) % _suggestions.length;
+        });
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.tab ||
+          key == LogicalKeyboardKey.enter ||
+          key == LogicalKeyboardKey.numpadEnter) {
+        _applySuggestion(_suggestions[_suggestionIndex]);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.escape) {
+        _clearSuggestions();
+        return KeyEventResult.handled;
+      }
+    }
     final isEnter =
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
@@ -361,6 +493,12 @@ class _InputBarState extends State<InputBar> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (_popupOpen)
+                _FileSuggestionPopup(
+                  suggestions: _suggestions,
+                  selectedIndex: _suggestionIndex,
+                  onSelected: _applySuggestion,
+                ),
               if (hasImage)
                 _AttachmentPreview(
                   image: attachState.image,
@@ -969,6 +1107,71 @@ class _ComposerActionButton extends StatelessWidget {
           color: visualEnabled ? colors.onAccent : colors.muted,
           size: 20,
         ),
+      ),
+    );
+  }
+}
+
+/// Remote @-file suggestion popup. Rendered above the composer; tap a
+/// row (or Tab/Enter on a hardware keyboard) to insert `@<path>`.
+class _FileSuggestionPopup extends StatelessWidget {
+  final List<FileSuggestion> suggestions;
+  final int selectedIndex;
+  final ValueChanged<FileSuggestion> onSelected;
+
+  const _FileSuggestionPopup({
+    required this.suggestions,
+    required this.selectedIndex,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: colors.inputFill,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.border),
+      ),
+      constraints: const BoxConstraints(maxHeight: 220),
+      child: ListView.builder(
+        shrinkWrap: true,
+        padding: EdgeInsets.zero,
+        itemCount: suggestions.length,
+        itemBuilder: (context, i) {
+          final s = suggestions[i];
+          final selected = i == selectedIndex;
+          return InkWell(
+            onTap: () => onSelected(s),
+            child: Container(
+              color: selected ? colors.accent.withValues(alpha: 0.12) : null,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  Icon(
+                    s.isDir ? LucideIcons.folder : LucideIcons.file,
+                    size: 16,
+                    color: selected ? colors.accent : colors.muted,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      s.path,
+                      style: TextStyle(
+                        color: colors.text,
+                        fontSize: 14,
+                        fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }
