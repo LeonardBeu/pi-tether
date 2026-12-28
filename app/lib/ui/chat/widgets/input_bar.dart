@@ -216,6 +216,22 @@ class _InputBarState extends State<InputBar> {
     if (!sel.isValid) return null;
     final text = _controller.text;
     final cursor = sel.start.clamp(0, text.length);
+    // Quoted form `\"path with spaces\"`: a space is a delimiter, so the
+    // backward scan below would stop inside the quote. If the last `\"`
+    // before the caret opens a quoted `@` token, the token runs to the
+    // caret (no closing quote yet, by construction of "last").
+    if (cursor > 0) {
+      final lastQuote = text.lastIndexOf('"', cursor - 1);
+      if (lastQuote >= 1 &&
+          text[lastQuote - 1] == '@' &&
+          (lastQuote - 1 == 0 ||
+              _tokenDelimiters.contains(text[lastQuote - 2]))) {
+        return (
+          start: lastQuote - 1,
+          query: text.substring(lastQuote + 1, cursor),
+        );
+      }
+    }
     var start = cursor;
     while (start > 0 && !_tokenDelimiters.contains(text[start - 1])) {
       start--;
@@ -242,6 +258,12 @@ class _InputBarState extends State<InputBar> {
   /// even when the caret sits mid-token.
   int _tokenEnd(int start, int from) {
     final text = _controller.text;
+    // Quoted token: spaces inside the quotes are content, so the token
+    // runs to the closing quote (or end of text if not closed yet).
+    if (start + 1 < text.length && text[start + 1] == '"') {
+      final close = text.indexOf('"', from);
+      return close == -1 ? text.length : close + 1;
+    }
     var end = from.clamp(start, text.length);
     while (end < text.length) {
       final ch = text[end];
@@ -380,8 +402,9 @@ class _InputBarState extends State<InputBar> {
   KeyEventResult _onComposerKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     // @-file popup takes precedence over submit: Tab/Enter accept the
-    // highlighted suggestion, arrows move, Escape dismisses.
-    if (_popupOpen) {
+    // highlighted suggestion, arrows move, Escape dismisses. Skip while
+    // mid-IME-composition: Enter/arrows belong to the IME candidate list.
+    if (_popupOpen && _controller.value.composing.isCollapsed) {
       final key = event.logicalKey;
       if (key == LogicalKeyboardKey.arrowDown) {
         setState(() {

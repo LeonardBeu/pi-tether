@@ -284,6 +284,9 @@ export async function completeFiles(
   query: string,
   fdPath?: string | null,
 ): Promise<FileSuggestion[]> {
+  // Normalize Windows backslash queries (`C:\src\foo`) to the forward-
+  // slash display form the rest of this module expects.
+  query = toDisplayPath(query);
   if (query === "") return completeWithPrefix(cwd, "");
   const resolvedFd = fdPath !== undefined ? fdPath : await findFd();
   if (resolvedFd) {
