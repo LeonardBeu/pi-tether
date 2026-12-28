@@ -174,7 +174,15 @@ class SessionSync extends ClientMessage {
   /// streams `thinking_chunk` / thinking history events to declaring senders
   /// (older apps turn every unknown delta into a persisted error bubble).
   final bool thinking;
-  SessionSync({required this.id, this.limit, this.thinking = false});
+  /// Declares the owner allows model-initiated `agent_notify` frames.
+  /// Omitted when false (the Pi treats absence as disabled, latest-sync-wins).
+  final bool agentNotify;
+  SessionSync({
+    required this.id,
+    this.limit,
+    this.thinking = false,
+    this.agentNotify = true,
+  });
 
   @override
   Map<String, dynamic> toJson() => {
@@ -182,6 +190,7 @@ class SessionSync extends ClientMessage {
     'id': id,
     if (limit != null) 'limit': limit,
     if (thinking) 'thinking': true,
+    if (agentNotify) 'agent_notify': true,
   };
 }
 

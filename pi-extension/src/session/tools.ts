@@ -51,9 +51,15 @@ interface SendDetails {
  * `getSessionPeer` is a getter (not a captured value) so changes to the
  * underlying `_sessionPeer` module variable are observed live.
  */
+/** Dispatches a model-initiated owner notification. Returns how many
+ *  connected, opted-in owners received it live (offline opted-in owners
+ *  are pushed by the relay via the offline fallback, fire-and-forget). */
+export type NotifyOwnerFn = (message: string) => { delivered: number };
+
 export function registerAgentTools(
   pi: ExtensionAPI,
   getSessionPeer: () => SessionPeer | null,
+  notifyOwner?: NotifyOwnerFn,
 ): void {
   const SendParams = Type.Object({
     to: Type.String({
@@ -210,6 +216,68 @@ export function registerAgentTools(
           details: { peers: [] },
         };
       }
+    },
+  });
+
+  const NotifyParams = Type.Object({
+    message: Type.String({
+      description:
+        "Short, self-contained notification text for the owner (max 500 chars). " +
+        "Write it as a standalone status update, e.g. 'Tests passed: 42 passed, 0 failed.'",
+    }),
+  });
+
+  // Duplicate guard: the same text re-notified within 10s is almost always
+  // a model loop, not a second event. State is per-registration (one pi).
+  let lastNotify: { message: string; at: number } | null = null;
+
+  pi.registerTool<typeof NotifyParams, { delivered: number }>({
+    name: "notify_owner",
+    label: "Notify Owner",
+    description:
+      "Send a notification to the paired phone owner(s) right now, even " +
+      "mid-turn — use when the user asked to be notified (e.g. 'notify me " +
+      "when tests are done') or after a long task completes. The owner sees " +
+      "an in-app banner + chat entry when connected, or a push notification " +
+      "when offline. Call once per event, only when the event actually " +
+      "happened. Returns how many connected owners received it; 0 means no " +
+      "owner has agent notifications enabled (or none is connected).",
+    promptSnippet:
+      "notify_owner({message}): notify the paired owner now (mid-turn OK). Use only when the user asked for a notification or a long task finished; call once per event.",
+    parameters: NotifyParams,
+    execute: async (_toolCallId, params) => {
+      const message = typeof params.message === "string" ? params.message.trim() : "";
+      if (!message) {
+        return {
+          content: [{ type: "text", text: "Refused: message is empty." }],
+          details: { delivered: 0 },
+        };
+      }
+      if (message.length > 500) {
+        return {
+          content: [{ type: "text", text: "Refused: message over 500 chars. Shorten it to one status line." }],
+          details: { delivered: 0 },
+        };
+      }
+      if (!notifyOwner) {
+        return {
+          content: [{ type: "text", text: "Refused: pi-tether is not connected to a relay." }],
+          details: { delivered: 0 },
+        };
+      }
+      const now = Date.now();
+      if (lastNotify && lastNotify.message === message && now - lastNotify.at < 10_000) {
+        return {
+          content: [{ type: "text", text: "Duplicate notification suppressed (same message within 10s)." }],
+          details: { delivered: 0 },
+        };
+      }
+      const { delivered } = notifyOwner(message);
+      lastNotify = { message, at: now };
+      const text = delivered > 0
+        ? `Notification sent to ${delivered} connected owner(s).`
+        : "Notification dispatched; no connected owner has agent notifications enabled (offline opted-in owners may still be pushed).";
+      return { content: [{ type: "text", text }], details: { delivered } };
     },
   });
 

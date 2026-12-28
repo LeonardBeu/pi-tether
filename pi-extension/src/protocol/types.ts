@@ -185,7 +185,16 @@ export type ClientMessage =
   // content; the extension only emits `thinking_chunk` + thinking history
   // events to declaring senders (old apps would persist every delta as an
   // UnsupportedType error bubble — capability must be learned, not assumed).
-  | { type: "session_sync"; id: string; limit?: number; thinking?: boolean }
+  // `agent_notify: true` declares the owner allows model-initiated
+  // notifications (`notify_owner` tool); absent/false = do not send
+  // `agent_notify` to this peer (same learned-capability rule).
+  | {
+      type: "session_sync";
+      id: string;
+      limit?: number;
+      thinking?: boolean;
+      agent_notify?: boolean;
+    }
   // Plan/28 — Typed app actions on the paired Pi session. Each carries a
   // structured payload (no string parsing) and gets either `action_ok` or
   // `action_error` back. Visible side-effects (chat output, model change
@@ -309,6 +318,11 @@ export type ServerMessage =
   // only to thinking-capable senders (see session_sync.thinking).
   | { type: "thinking_chunk"; in_reply_to: string; delta: string }
   | { type: "agent_done"; in_reply_to: string; usage?: Usage }
+  // Model-initiated notification (notify_owner tool). Sent mid-turn, not
+  // only at turn end; `id` is unique per notification so the relay push
+  // tag stacks instead of replacing. Only sent to peers that declared
+  // `session_sync.agent_notify: true`.
+  | { type: "agent_notify"; id: string; message: string; in_reply_to?: string }
   | { type: "agent_message"; in_reply_to: string; text: string; usage?: Usage }
   // Plan/32: pushed after a context compaction (live, and replayed on history
   // re-sync). `tokens_before` is the pre-compaction token count.

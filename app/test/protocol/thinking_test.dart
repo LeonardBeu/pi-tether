@@ -71,7 +71,12 @@ void main() {
 
   group('session_sync thinking capability', () {
     test('toJson omits thinking when the app does not declare it', () {
-      expect(SessionSync(id: 's1').toJson(), {'type': 'session_sync', 'id': 's1'});
+      // agentNotify defaults true (new opt-in flag); disable it to assert
+      // the bare shape.
+      expect(
+        SessionSync(id: 's1', agentNotify: false).toJson(),
+        {'type': 'session_sync', 'id': 's1'},
+      );
     });
 
     test('toJson emits thinking: true when declared', () {

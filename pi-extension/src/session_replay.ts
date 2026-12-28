@@ -28,7 +28,12 @@ import {
   type BufferMsg,
 } from "./queue_state.js";
 import { _getSyncLimit } from "./session_settings.js";
-import { _activePeers, _broadcastToActive, _thinkingCapablePeers } from "./peer_lifecycle.js";
+import {
+  _activePeers,
+  _broadcastToActive,
+  _thinkingCapablePeers,
+  updateAgentNotifyCapability,
+} from "./peer_lifecycle.js";
 import type { ClientMessage, SessionHistoryEvent, WireImage } from "./protocol/types.js";
 import type { PlainPeerChannel } from "./transport/peer_channel.js";
 
@@ -76,6 +81,9 @@ export function _handleSessionSync(
   if (senderId !== null) {
     if (msg.thinking === true) _thinkingCapablePeers.add(senderId);
     else _thinkingCapablePeers.delete(senderId);
+    // Same latest-sync-wins rule for `agent_notify`: a sync without
+    // `agent_notify: true` means the owner disabled the toggle.
+    updateAgentNotifyCapability(senderId, msg.agent_notify === true);
   }
   if (sessionStartedAt === null) {
     sender.send({

@@ -6,7 +6,7 @@ import 'package:app/domain/session_state.dart';
 /// Plan/73 — `thinking` is the reasoning text of an assistant turn. Boxes are
 /// schemaless JSON and [fromJson] falls back to `assistant` for unknown roles,
 /// so old readers degrade to plain assistant text — no migration needed.
-enum MsgRole { user, assistant, tool, compaction, thinking }
+enum MsgRole { user, assistant, tool, compaction, thinking, agentNotify }
 
 class MessageRecord {
   /// Protocol id — the dedupe key (optimistic send ↔ Pi echo share it).
@@ -134,6 +134,8 @@ class MessageRecord {
         return CompactionMsg(id: id, summary: text, tokensBefore: tokensBefore);
       case MsgRole.thinking:
         return ThinkingMsg(id: id, text: text);
+      case MsgRole.agentNotify:
+        return AgentNotifyMsg(id: id, text: text);
     }
   }
 }

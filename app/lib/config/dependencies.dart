@@ -105,6 +105,7 @@ Future<void> setupDependencies() async {
     () => SyncService(
       _injector.get<ConnectionManager>(),
       _injector.get<LocalBoxes>(),
+      agentNotifyEnabled: () => _injector.get<Preferences>().agentNotify,
     ),
   );
   _injector.addRepository<SessionReadRepository>(

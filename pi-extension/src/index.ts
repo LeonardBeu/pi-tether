@@ -112,6 +112,9 @@ import {
   _setPeerShort,
   _setSessionPeerCount,
   _thinkingCapablePeers,
+  _agentNotifyPeers,
+  clearAgentNotifyCapabilities,
+  isAgentNotifyOptInLastKnown,
   initPeerLifecycle,
   type InspectedPeerRecord,
 } from "./peer_lifecycle.js";
@@ -680,6 +683,7 @@ function _goIdle(byeReason?: import("./protocol/types.js").ByeReason): void {
   }
   _activePeers.clear();
   _thinkingCapablePeers.clear();
+  clearAgentNotifyCapabilities();
   _setPeerShort("");
   _currentTurnId = null;
   clearPendingReceivedImagePreviews();
@@ -740,6 +744,7 @@ function _onRelayClose(closedRelay: RelayClient): void {
   if (hasQueuedItems()) _resetQueuedItems({ broadcast: true });
   _activePeers.clear();
   _thinkingCapablePeers.clear();
+  clearAgentNotifyCapabilities();
   _setPeerShort("");
   _currentTurnId = null;
   resetSteerState();
@@ -1090,7 +1095,19 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
   // Plano 20: agent_send + agent_request tools so the LLM can drive the
   // session network natively. Getter captures `_meshNode` live so the
   // tool always sees the current state.
-  registerAgentTools(pi, () => _meshNode?.peer() ?? null);
+  registerAgentTools(pi, () => _meshNode?.peer() ?? null, (message) => {
+    // Mid-turn dispatch: live opted-in owners get the frame immediately;
+    // offline opted-in owners go through the relay drop→push path.
+    const msg: ServerMessage = {
+      type: "agent_notify",
+      id: randomUUID(),
+      message,
+      ...(_currentTurnId ? { in_reply_to: _currentTurnId } : {}),
+    };
+    const delivered = _broadcastToActive(msg, (id) => _agentNotifyPeers.has(id));
+    _sendNotifyToOfflineOwners(msg, isAgentNotifyOptInLastKnown);
+    return { delivered };
+  });
   _registerReceivedImageRenderer(pi);
 
   // Received-image preview entries are for local TUI display only. Pi's custom

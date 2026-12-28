@@ -98,10 +98,24 @@ class SyncService extends Service {
   final Duration pendingSendTimeout;
   final Map<String, Timer> _pendingSendTimers = {};
 
+  static bool _defaultAgentNotifyEnabled() => true;
+
+  /// Transient live notifications (agent_notify). Persisted as chat entries
+  /// too; this stream only drives the dismissible banner.
+  final StreamController<AgentNotify> _agentNotifyController =
+      StreamController<AgentNotify>.broadcast();
+  Stream<AgentNotify> get agentNotifyStream => _agentNotifyController.stream;
+
+  /// Live owner opt-in for `agent_notify` (Preferences.agentNotify).
+  /// Read on every sync so a toggle takes effect on the next requestSync.
+  /// Defaults to true so direct/test constructions keep the default ON.
+  final bool Function() agentNotifyEnabled;
+
   SyncService(
     this._conn,
     this._boxes, {
     this.pendingSendTimeout = const Duration(seconds: 20),
+    this.agentNotifyEnabled = _defaultAgentNotifyEnabled,
   }) {
     _connSub = _conn.statusStream.listen(_onStatus);
     _roomsSub = _conn.roomsStream.listen((_) {
@@ -387,7 +401,10 @@ class SyncService extends Service {
     _pendingSyncRequest = false;
     // Plan/73 — declare thinking capability: the Pi only streams
     // `thinking_chunk` / thinking history events to declaring apps.
-    ch.send(SessionSync(id: _newId(), thinking: true));
+    // agent_notify: the Pi only sends notify_owner frames to opted-in apps.
+    ch.send(
+      SessionSync(id: _newId(), thinking: true, agentNotify: agentNotifyEnabled()),
+    );
   }
 
   /// Plan/28 — `session_new` acked: wipe the active session's rows + index.
@@ -487,6 +504,26 @@ class SyncService extends Service {
         final text = _finalizeSegment();
         _clearSteeringLabel(inReplyTo);
         _setWorking(false, preview: text.isEmpty ? null : text);
+
+      case AgentNotify(:final id, :final message):
+        // Persisted as a system-style chat entry (dedupe by wire id) AND
+        // surfaced transiently for the banner. No working-flag change:
+        // notifications are mid-turn events, not turn boundaries.
+        // ignore: discarded_futures
+        _upsert(
+          MsgRole.agentNotify,
+          id,
+          (seq, existing) =>
+              existing ??
+              MessageRecord(
+                id: id,
+                seq: seq,
+                role: MsgRole.agentNotify,
+                text: message,
+                ts: DateTime.now(),
+              ),
+        );
+        _agentNotifyController.add(msg);
 
       case AgentMessage(:final inReplyTo, :final text):
         // ignore: discarded_futures
@@ -1275,6 +1312,7 @@ class SyncService extends Service {
     _streamingController.close();
     _eventController.close();
     _extensionUiController.close();
+    _agentNotifyController.close();
     _workingController.close();
     _queuedController.close();
   }

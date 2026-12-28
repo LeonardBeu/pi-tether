@@ -7,6 +7,7 @@ const SERVER_TYPES = new Set<ServerMessage["type"]>([
   "queued_message_state",
   "agent_chunk",
   "agent_done",
+  "agent_notify",
   "agent_message",
   "tool_request",
   "tool_result",

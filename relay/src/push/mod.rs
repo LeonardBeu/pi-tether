@@ -54,12 +54,16 @@ fn first_question_text(frame: &serde_json::Value) -> Option<String> {
 /// Pure decision: map a routed frame's inner JSON `ct` (base64 of JSON) to a
 /// push payload, or `None` when the frame type must not notify.
 ///
-/// Notify policy (owner's choice, 2026-12-23): exactly two event kinds push —
-/// the turn ending (`agent_done`) and the agent asking a question
-/// (`extension_ui_request` with an interactive dialog method: `select`,
-/// `confirm`, `input`, or `editor`; `notify` is a status update and stays
-/// silent). Per-tool-result and per-message pushes proved too noisy, so every
-/// other frame type — including unknown ones — stays silent.
+/// Notify policy (owner's choice, 2026-12-23): exactly two automatic event
+/// kinds push — the turn ending (`agent_done`) and the agent asking a
+/// question (`extension_ui_request` with an interactive dialog method:
+/// `select`, `confirm`, `input`, or `editor`; `notify` is a status update
+/// and stays silent). Per-tool-result and per-message pushes proved too
+/// noisy, so every other frame type — including unknown ones — stays silent.
+/// The third kind is model-initiated: `agent_notify` (the `notify_owner`
+/// tool) pushes its `message` verbatim. The extension only sends it to
+/// owners who opted in via `session_sync.agent_notify`, so the relay needs
+/// no opt-in state of its own.
 ///
 /// The tag carries the frame's own id (`id` for questions, `in_reply_to` for
 /// turn-end) when present, so a replayed push replaces its twin in the
@@ -91,6 +95,12 @@ pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
             _ => return None,
         },
         "agent_done" => "Turn complete".to_string(),
+        "agent_notify" => frame
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?
+            .to_string(),
         _ => return None,
     };
     // The sender rejects any plaintext over MAX_PUSH_PAYLOAD; a long question
@@ -198,6 +208,30 @@ mod tests {
     fn notify(frame: serde_json::Value) -> PushPayload {
         let ct = B64.encode(serde_json::to_vec(&frame).unwrap());
         should_notify("p1", &ct).expect("known type must notify")
+    }
+
+    #[test]
+    fn agent_notify_pushes_message_with_unique_id_tag() {
+        let p = notify(serde_json::json!({
+            "type": "agent_notify",
+            "id": "n1",
+            "message": "Tests passed: 42 passed, 0 failed.",
+        }));
+        assert_eq!(p.title, "Pi Tether");
+        assert_eq!(p.body, "Tests passed: 42 passed, 0 failed.");
+        // Unique id → distinct tag, so consecutive notifications stack.
+        assert_eq!(p.tag, "peer:p1:n1");
+    }
+
+    #[test]
+    fn agent_notify_without_message_is_silent() {
+        for frame in [
+            serde_json::json!({"type": "agent_notify", "id": "n1"}),
+            serde_json::json!({"type": "agent_notify", "id": "n2", "message": "  "}),
+        ] {
+            let ct = B64.encode(serde_json::to_vec(&frame).unwrap());
+            assert!(should_notify("p1", &ct).is_none(), "{frame} must not notify");
+        }
     }
 
     #[test]

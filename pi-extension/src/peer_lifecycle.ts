@@ -120,6 +120,33 @@ export const _activePeers = new Map<string, PlainPeerChannel>();
  * handshake if a turn ever runs before activation sync.
  */
 export const _thinkingCapablePeers = new Set<string>();
+/** Owners that declared `session_sync.agent_notify: true` (live only).
+ *  `agent_notify` frames go ONLY to these peers — an old app would persist
+ *  every unknown frame as an error bubble, so capability must be learned
+ *  (same rule as `_thinkingCapablePeers`). Cleared with the peer on detach. */
+export const _agentNotifyPeers = new Set<string>();
+/** Last-known `agent_notify` opt-in per owner, surviving detach so the
+ *  offline drop→push fallback can gate on it. A toggle made while offline
+ *  is not knowable until the next `session_sync`; last-known is the best
+ *  available signal. Cleared on idle teardown. */
+const _agentNotifyLastKnown = new Map<string, boolean>();
+
+export function updateAgentNotifyCapability(appPeerId: string, enabled: boolean): void {
+  _agentNotifyLastKnown.set(appPeerId, enabled);
+  if (enabled) _agentNotifyPeers.add(appPeerId);
+  else _agentNotifyPeers.delete(appPeerId);
+}
+
+/** Last-known `agent_notify` opt-in (unknown = false). Used to gate the
+ *  offline drop→push fallback for `agent_notify` frames. */
+export function isAgentNotifyOptInLastKnown(appPeerId: string): boolean {
+  return _agentNotifyLastKnown.get(appPeerId) === true;
+}
+
+export function clearAgentNotifyCapabilities(): void {
+  _agentNotifyPeers.clear();
+  _agentNotifyLastKnown.clear();
+}
 let _peerShort = "";  // shortid of the most recently attached peer (UX hint only)
 
 export function _getPeerShort(): string {
@@ -178,13 +205,15 @@ export function _refreshSessionPeerCount(
 export function _broadcastToActive(
   msg: ServerMessage,
   only?: (appPeerId: string) => boolean,
-): void {
+): number {
+  let sent = 0;
   for (const [appPeerId, ch] of _activePeers) {
     // Plan/73: `only` gates a broadcast to a capability subset (e.g.
     // `_thinkingCapablePeers`) without duplicating the send loop.
     if (only && !only(appPeerId)) continue;
-    try { ch.send(msg); } catch { /* best-effort per channel */ }
+    try { ch.send(msg); sent++; } catch { /* best-effort per channel */ }
   }
+  return sent;
 }
 
 /** Returns true when at least one owner is attached. Derived `paired` UX. */
@@ -203,6 +232,7 @@ export function _anyPeerActive(): boolean {
 const _OFFLINE_PUSH_NOTIFIABLE_TYPES: ReadonlySet<string> = new Set([
   "agent_done",
   "extension_ui_request",
+  "agent_notify",
 ]);
 
 /**
@@ -222,7 +252,12 @@ const _OFFLINE_PUSH_NOTIFIABLE_TYPES: ReadonlySet<string> = new Set([
  * exception escaping an SDK event callback kills the pi process — same
  * policy as PlainPeerChannel.send.
  */
-export function _sendNotifyToOfflineOwners(msg: ServerMessage): void {
+export function _sendNotifyToOfflineOwners(
+  msg: ServerMessage,
+  /** Per-offline-owner gate (e.g. last-known `agent_notify` opt-in).
+   *  Owners failing it are skipped; absent = no extra gate. */
+  offlineAllowed?: (appPeerId: string) => boolean,
+): void {
   const type = (msg as { type?: unknown }).type;
   if (typeof type !== "string" || !_OFFLINE_PUSH_NOTIFIABLE_TYPES.has(type)) return;
   if (!deps().getRelay()) return; // relay down — nothing can route or push
@@ -233,6 +268,7 @@ export function _sendNotifyToOfflineOwners(msg: ServerMessage): void {
         const inspected = _inspectPeerRecord(record);
         if (!inspected?.runtimeKey) continue;
         if (_activePeers.has(inspected.runtimeKey)) continue; // attached — broadcast covers it
+        if (offlineAllowed && !offlineAllowed(inspected.runtimeKey)) continue;
         offline.push(inspected.runtimeKey);
       }
       if (offline.length === 0) return;
@@ -266,6 +302,7 @@ export function _detachPeerChannel(appPeerId: string): void {
   try { ch.detach(); } catch { /* best-effort */ }
   _activePeers.delete(appPeerId);
   _thinkingCapablePeers.delete(appPeerId);  // Plan/73: capability dies with the peer
+  _agentNotifyPeers.delete(appPeerId);  // live opt-in dies with the peer; last-known is kept for offline gating
   if (_peerShort === appPeerId.slice(0, 8)) {
     // Pick a different remaining peer for the UX hint, or clear when none.
     const next = _activePeers.keys().next().value;

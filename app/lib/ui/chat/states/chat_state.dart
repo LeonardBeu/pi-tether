@@ -56,6 +56,10 @@ class ChatReady extends ChatState {
   /// dead end when pi-ask rejects an answer.
   final String? pendingUiError;
 
+  /// Transient live agent_notify (notify_owner tool) shown as a dismissible
+  /// banner above the chat. The persisted chat entry is in [messages].
+  final AgentNotify? agentNotifyBanner;
+
   String? get queuedText =>
       queuedMessages.isEmpty ? null : queuedMessages.first.text;
 
@@ -70,6 +74,7 @@ class ChatReady extends ChatState {
     this.queuedMessages = const [],
     this.pendingUiRequest,
     this.pendingUiError,
+    this.agentNotifyBanner,
   });
 
   ChatReady copyWith({
@@ -122,7 +127,8 @@ class ChatReady extends ChatState {
       other.isWorking == isWorking &&
       other.queuedMessages == queuedMessages &&
       other.pendingUiRequest == pendingUiRequest &&
-      other.pendingUiError == pendingUiError;
+      other.pendingUiError == pendingUiError &&
+      other.agentNotifyBanner?.id == agentNotifyBanner?.id;
 
   @override
   int get hashCode => Object.hash(
@@ -136,6 +142,7 @@ class ChatReady extends ChatState {
         queuedMessages,
         pendingUiRequest,
         pendingUiError,
+        agentNotifyBanner?.id,
       );
 }
 

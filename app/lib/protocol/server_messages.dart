@@ -15,6 +15,9 @@ sealed class ServerMessage {
       // session_sync.thinking).
       'thinking_chunk' => ThinkingChunk.fromJson(json),
       'agent_done' => AgentDone.fromJson(json),
+      // Model-initiated notification (notify_owner tool). Only sent to
+      // apps that declared session_sync.agent_notify.
+      'agent_notify' => AgentNotify.fromJson(json),
       'tool_request' => ToolRequest.fromJson(json),
       'tool_result' => ToolResult.fromJson(json),
       'error' => ErrorMessage.fromJson(json),
@@ -82,6 +85,22 @@ class AgentDone extends ServerMessage {
     usage: j['usage'] != null
         ? Usage.fromJson(j['usage'] as Map<String, dynamic>)
         : null,
+  );
+}
+
+/// Model-initiated notification: the agent calls `notify_owner` mid-turn
+/// (e.g. 'notify me when tests are done'). Persisted as a chat entry and
+/// surfaced as a banner; the relay pushes it when the app is offline.
+class AgentNotify extends ServerMessage {
+  final String id;
+  final String message;
+  final String? inReplyTo;
+  AgentNotify({required this.id, required this.message, this.inReplyTo});
+
+  factory AgentNotify.fromJson(Map<String, dynamic> j) => AgentNotify(
+    id: j['id'] as String,
+    message: j['message'] as String,
+    inReplyTo: j['in_reply_to'] as String?,
   );
 }
 

@@ -226,7 +226,7 @@ pub struct PushTestQuery {
 
 /// Types the notify pipeline understands; anything else is a 400 here
 /// (production keeps its lenient default-body behaviour).
-const KNOWN_PUSH_TYPES: [&str; 8] = [
+const KNOWN_PUSH_TYPES: [&str; 9] = [
     "agent_message",
     "user_input",
     "tool_result",
@@ -235,6 +235,7 @@ const KNOWN_PUSH_TYPES: [&str; 8] = [
     "thinking_chunk",
     "agent_chunk",
     "tool_request",
+    "agent_notify",
 ];
 
 /// Default frame per ct for an empty body.
@@ -244,6 +245,7 @@ fn default_fixture(ct: &str) -> serde_json::Value {
         "user_input" => serde_json::json!({"type": "user_input", "text": "push test"}),
         "tool_result" => serde_json::json!({"type": "tool_result", "name": "bash", "result": "ok"}),
         "extension_ui_request" => serde_json::json!({"type": "extension_ui_request", "method": "select", "title": "Pick one"}),
+        "agent_notify" => serde_json::json!({"type": "agent_notify", "id": "push-test-1", "message": "push test"}),
         _ => serde_json::json!({"type": ct}),
     }
 }
