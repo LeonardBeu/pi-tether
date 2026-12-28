@@ -1,10 +1,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD as B64, URL_SAFE as B64URL_PADDED},
@@ -78,7 +78,8 @@ fn check_push_auth(
             }
             let pk = decode_ed25519_public_key(peer_id)
                 .map_err(|_| "peer_id is not a valid base64 pubkey".to_string())?;
-            let vk = VerifyingKey::from_bytes(&pk).map_err(|_| "peer_id is not an Ed25519 key".to_string())?;
+            let vk = VerifyingKey::from_bytes(&pk)
+                .map_err(|_| "peer_id is not an Ed25519 key".to_string())?;
             let sig_bytes: [u8; 64] = B64
                 .decode(&sig)
                 .map_err(|_| "sig is not valid base64".to_string())?
@@ -95,7 +96,10 @@ fn check_push_auth(
                 return Err("signed proof-of-possession required".to_string());
             }
             let n = UNSIGNED_PUSH_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-            tracing::warn!(count = n, "unsigned push call accepted (rollout window; set PITETHER_PUSH_REQUIRE_SIG=1 for strict)");
+            tracing::warn!(
+                count = n,
+                "unsigned push call accepted (rollout window; set PITETHER_PUSH_REQUIRE_SIG=1 for strict)"
+            );
             Ok(())
         }
         _ => Err("ts and sig must be provided together".to_string()),
@@ -149,15 +153,14 @@ pub async fn subscribe(
     State(store): State<Arc<PushStore>>,
     Json(req): Json<SubscribeRequest>,
 ) -> Response {
-    if req.endpoint.is_empty() || req.peer_id.is_empty() || req.keys.p256dh.is_empty() || req.keys.auth.is_empty() {
+    if req.endpoint.is_empty()
+        || req.peer_id.is_empty()
+        || req.keys.p256dh.is_empty()
+        || req.keys.auth.is_empty()
+    {
         return bad_request("peer_id, endpoint and keys must be non-empty");
     }
-    if let Err(e) = check_push_auth(
-        Some(&req.peer_id),
-        &req.endpoint,
-        req.ts,
-        req.sig.clone(),
-    ) {
+    if let Err(e) = check_push_auth(Some(&req.peer_id), &req.endpoint, req.ts, req.sig.clone()) {
         return unauthorized(e);
     }
     match store.upsert_subscription(
@@ -244,8 +247,12 @@ fn default_fixture(ct: &str) -> serde_json::Value {
         "agent_message" => serde_json::json!({"type": "agent_message", "text": "push test"}),
         "user_input" => serde_json::json!({"type": "user_input", "text": "push test"}),
         "tool_result" => serde_json::json!({"type": "tool_result", "name": "bash", "result": "ok"}),
-        "extension_ui_request" => serde_json::json!({"type": "extension_ui_request", "method": "select", "title": "Pick one"}),
-        "agent_notify" => serde_json::json!({"type": "agent_notify", "id": "push-test-1", "message": "push test"}),
+        "extension_ui_request" => {
+            serde_json::json!({"type": "extension_ui_request", "method": "select", "title": "Pick one"})
+        }
+        "agent_notify" => {
+            serde_json::json!({"type": "agent_notify", "id": "push-test-1", "message": "push test"})
+        }
         _ => serde_json::json!({"type": ct}),
     }
 }
@@ -276,9 +283,7 @@ pub async fn push_test(
     let frame: serde_json::Value = match body {
         None => match q.r#type.as_deref() {
             Some(ct) => default_fixture(ct),
-            None => {
-                return bad_request("empty body requires a type (query param or JSON body)")
-            }
+            None => return bad_request("empty body requires a type (query param or JSON body)"),
         },
         Some(Json(parsed)) => {
             let obj = match parsed.as_object() {
@@ -305,7 +310,10 @@ pub async fn push_test(
             }
         }
     };
-    let ct_name = frame.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
+    let ct_name = frame
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
     if !KNOWN_PUSH_TYPES.contains(&ct_name) {
         return bad_request(format!("unknown push type: {ct_name}"));
     }

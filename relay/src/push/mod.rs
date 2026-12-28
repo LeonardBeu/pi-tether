@@ -72,7 +72,10 @@ pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
     let decoded = B64.decode(ct).ok()?;
     // Undecodable base64 or non-JSON payload → silent.
     let frame: serde_json::Value = serde_json::from_slice(&decoded).unwrap_or_default();
-    let ct_name = frame.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
+    let ct_name = frame
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
     let id = |key: &str| {
         frame
             .get(key)
@@ -134,15 +137,13 @@ pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
 /// keeps the stored row. Matches the `push service returned <status>: ...`
 /// error shape from `sender::WebPushSender::send`.
 fn is_dead_subscription(err: &str) -> bool {
-    let code = err
-        .strip_prefix("push service returned ")
-        .and_then(|rest| {
-            rest.chars()
-                .take_while(|c| c.is_ascii_digit())
-                .collect::<String>()
-                .parse::<u16>()
-                .ok()
-        });
+    let code = err.strip_prefix("push service returned ").and_then(|rest| {
+        rest.chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse::<u16>()
+            .ok()
+    });
     matches!(code, Some(404) | Some(410))
 }
 
@@ -230,7 +231,10 @@ mod tests {
             serde_json::json!({"type": "agent_notify", "id": "n2", "message": "  "}),
         ] {
             let ct = B64.encode(serde_json::to_vec(&frame).unwrap());
-            assert!(should_notify("p1", &ct).is_none(), "{frame} must not notify");
+            assert!(
+                should_notify("p1", &ct).is_none(),
+                "{frame} must not notify"
+            );
         }
     }
 
@@ -253,7 +257,10 @@ mod tests {
             serde_json::json!({"type": "tool_result", "is_error": true}),
         ] {
             let ct = B64.encode(serde_json::to_vec(&frame).unwrap());
-            assert!(should_notify("p1", &ct).is_none(), "{frame} must not notify");
+            assert!(
+                should_notify("p1", &ct).is_none(),
+                "{frame} must not notify"
+            );
         }
     }
 
@@ -282,10 +289,13 @@ mod tests {
         assert_eq!(none.body, "Pi is asking you something");
 
         // A ui method that is not a question stays silent.
-        let ct = B64.encode(serde_json::to_vec(&serde_json::json!({
-            "type": "extension_ui_request",
-            "method": "toast",
-        })).unwrap());
+        let ct = B64.encode(
+            serde_json::to_vec(&serde_json::json!({
+                "type": "extension_ui_request",
+                "method": "toast",
+            }))
+            .unwrap(),
+        );
         assert!(should_notify("p1", &ct).is_none());
     }
 
@@ -307,11 +317,14 @@ mod tests {
         }));
         assert_eq!(editor.body, "Edit the draft");
 
-        let resolved = B64.encode(serde_json::to_vec(&serde_json::json!({
-            "type": "extension_ui_request",
-            "method": "notify",
-            "message": "Clarification resolved.",
-        })).unwrap());
+        let resolved = B64.encode(
+            serde_json::to_vec(&serde_json::json!({
+                "type": "extension_ui_request",
+                "method": "notify",
+                "message": "Clarification resolved.",
+            }))
+            .unwrap(),
+        );
         assert!(
             should_notify("p1", &resolved).is_none(),
             "notify method must stay silent"
@@ -329,7 +342,10 @@ mod tests {
             serde_json::json!({"type": "user_input", "text": "do the thing"}),
         ] {
             let ct = B64.encode(serde_json::to_vec(&frame).unwrap());
-            assert!(should_notify("p1", &ct).is_none(), "{frame} must not notify");
+            assert!(
+                should_notify("p1", &ct).is_none(),
+                "{frame} must not notify"
+            );
         }
     }
 
@@ -345,9 +361,8 @@ mod tests {
     /// policy pushed them with the default body).
     #[test]
     fn unknown_and_malformed_are_silent() {
-        let ct = B64.encode(
-            serde_json::to_vec(&serde_json::json!({"type": "brand_new_thing"})).unwrap(),
-        );
+        let ct = B64
+            .encode(serde_json::to_vec(&serde_json::json!({"type": "brand_new_thing"})).unwrap());
         assert!(should_notify("p1", &ct).is_none());
 
         // Valid base64 that is not JSON at all.
@@ -379,11 +394,19 @@ mod tests {
             store,
             sender.clone(),
             "peer-no-subs".to_string(),
-            PushPayload { title: "t".into(), body: "b".into(), tag: "g".into() },
+            PushPayload {
+                title: "t".into(),
+                body: "b".into(),
+                tag: "g".into(),
+            },
         );
         // Let the spawned task run to completion before asserting.
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert_eq!(sender.0.load(Ordering::SeqCst), 0, "no send may be attempted");
+        assert_eq!(
+            sender.0.load(Ordering::SeqCst),
+            0,
+            "no send may be attempted"
+        );
     }
 
     /// 404/410 → delete the stored row; 403 (and everything else) keeps it.

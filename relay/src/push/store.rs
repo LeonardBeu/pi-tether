@@ -97,11 +97,13 @@ impl PushStore {
         auth: &str,
     ) -> Result<bool, PushStoreError> {
         let conn = self.connection();
-        let existing: Option<i64> = conn.query_row(
-            "SELECT 1 FROM push_subscriptions WHERE endpoint = ?1",
-            params![endpoint],
-            |row| row.get(0),
-        ).optional()?;
+        let existing: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM push_subscriptions WHERE endpoint = ?1",
+                params![endpoint],
+                |row| row.get(0),
+            )
+            .optional()?;
         let now = i64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -154,11 +156,13 @@ impl PushStore {
     /// call. The public key is derived from the private scalar.
     pub fn get_or_create_vapid(&self) -> Result<VapidKeys, PushStoreError> {
         let conn = self.connection();
-        let stored: Option<String> = conn.query_row(
-            "SELECT value FROM push_settings WHERE key = ?1",
-            params![VAPID_PRIVATE_KEY],
-            |row| row.get(0),
-        ).optional()?;
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT value FROM push_settings WHERE key = ?1",
+                params![VAPID_PRIVATE_KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
         let stored_ref = stored.as_ref();
         let private = match stored_ref {
             Some(value) => {
