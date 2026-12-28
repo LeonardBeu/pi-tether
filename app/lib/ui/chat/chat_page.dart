@@ -658,7 +658,7 @@ class _MessageListState extends State<_MessageList> {
         if (streaming != null && i == 0) {
           return KeyedSubtree(
             key: const ValueKey('streaming'),
-            child: StreamingBubble(streaming!),
+            child: StreamingBubble(streaming),
           );
         }
         final msgIdx = messages.length - 1 - (i - (streaming != null ? 1 : 0));
