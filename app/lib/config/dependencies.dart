@@ -101,13 +101,24 @@ Future<void> setupDependencies() async {
 
   // Plan 31 — SSOT writer + read-only repos. SyncService is the SINGLE
   // mutator of the message/index/runtime boxes; the read repos only watch.
-  _injector.addService<SyncService>(
-    () => SyncService(
+  _injector.addService<SyncService>(() {
+    final sync = SyncService(
       _injector.get<ConnectionManager>(),
       _injector.get<LocalBoxes>(),
       agentNotifyEnabled: () => _injector.get<Preferences>().agentNotify,
-    ),
-  );
+    );
+    // Toggle propagation: an agent_notify change re-sends session_sync so
+    // the Pi learns the new opt-in immediately (offline → pending sync on
+    // next connect). Other preference changes do not trigger a resync.
+    final prefs = _injector.get<Preferences>();
+    var lastAgentNotify = prefs.agentNotify;
+    prefs.addListener(() {
+      if (prefs.agentNotify == lastAgentNotify) return;
+      lastAgentNotify = prefs.agentNotify;
+      sync.requestSync();
+    });
+    return sync;
+  });
   _injector.addRepository<SessionReadRepository>(
     () => SessionReadRepository(_injector.get<LocalBoxes>()),
   );

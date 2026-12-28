@@ -101,10 +101,13 @@ class SyncService extends Service {
   static bool _defaultAgentNotifyEnabled() => true;
 
   /// Transient live notifications (agent_notify). Persisted as chat entries
-  /// too; this stream only drives the dismissible banner.
+  /// too; this stream only drives the dismissible banner. Seen ids suppress
+  /// duplicate frames from reopening/resetting the banner (the record is
+  /// already deduped by _upsert).
   final StreamController<AgentNotify> _agentNotifyController =
       StreamController<AgentNotify>.broadcast();
   Stream<AgentNotify> get agentNotifyStream => _agentNotifyController.stream;
+  final Set<String> _seenAgentNotifyIds = {};
 
   /// Live owner opt-in for `agent_notify` (Preferences.agentNotify).
   /// Read on every sync so a toggle takes effect on the next requestSync.
@@ -506,6 +509,8 @@ class SyncService extends Service {
         _setWorking(false, preview: text.isEmpty ? null : text);
 
       case AgentNotify(:final id, :final message):
+        // Locally disabled (toggle off, sync not yet sent): drop entirely.
+        if (!agentNotifyEnabled()) break;
         // Persisted as a system-style chat entry (dedupe by wire id) AND
         // surfaced transiently for the banner. No working-flag change:
         // notifications are mid-turn events, not turn boundaries.
@@ -523,7 +528,7 @@ class SyncService extends Service {
                 ts: DateTime.now(),
               ),
         );
-        _agentNotifyController.add(msg);
+        if (_seenAgentNotifyIds.add(id)) _agentNotifyController.add(msg);
 
       case AgentMessage(:final inReplyTo, :final text):
         // ignore: discarded_futures
@@ -753,14 +758,15 @@ class SyncService extends Service {
     final historyIds = {for (final r in rows) _key(r.role, r.id)};
     await _enqueue(() async {
       final box = await _boxes.msgsBox(epk, room);
-      // Preserve local pending user rows the Pi hasn't echoed yet.
+      // Preserve local pending user rows the Pi hasn't echoed yet, and
+      // agent_notify rows: the Pi never replays notifications in history,
+      // so a wholesale substitution would erase them on every resync.
       final preserved = <MessageRecord>[];
       for (final v in box.values) {
         final r = MessageRecord.fromJson(_coerce(v));
-        if (r.role == MsgRole.user &&
-            r.pending &&
-            !historyIds.contains(_key(r.role, r.id))) {
-          preserved.add(r);
+        if ((r.role == MsgRole.user && r.pending) ||
+            r.role == MsgRole.agentNotify) {
+          if (!historyIds.contains(_key(r.role, r.id))) preserved.add(r);
         }
       }
       // Desired ordered state: history (seq = index) then preserved pending.

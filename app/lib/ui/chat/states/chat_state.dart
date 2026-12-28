@@ -93,6 +93,8 @@ class ChatReady extends ChatState {
     bool clearPendingUiRequest = false,
     String? pendingUiError,
     bool clearPendingUiError = false,
+    AgentNotify? agentNotifyBanner,
+    bool clearAgentNotifyBanner = false,
   }) =>
       ChatReady(
         messages: messages ?? this.messages,
@@ -113,6 +115,9 @@ class ChatReady extends ChatState {
         pendingUiError: clearPendingUiError
             ? null
             : (pendingUiError ?? this.pendingUiError),
+        agentNotifyBanner: clearAgentNotifyBanner
+            ? null
+            : (agentNotifyBanner ?? this.agentNotifyBanner),
       );
 
   @override

@@ -143,6 +143,15 @@ export function isAgentNotifyOptInLastKnown(appPeerId: string): boolean {
   return _agentNotifyLastKnown.get(appPeerId) === true;
 }
 
+/** Live-only clear (relay close / detach): no peer is attached, so no live
+ *  opt-in can be trusted — but last-known opt-in MUST survive, or the
+ *  offline drop→push fallback rejects every owner after a relay restart
+ *  until they reconnect and sync again. */
+export function clearAgentNotifyLive(): void {
+  _agentNotifyPeers.clear();
+}
+
+/** Full clear (idle teardown): no peers, no last-known state. */
 export function clearAgentNotifyCapabilities(): void {
   _agentNotifyPeers.clear();
   _agentNotifyLastKnown.clear();

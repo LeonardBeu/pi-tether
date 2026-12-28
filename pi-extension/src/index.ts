@@ -114,6 +114,7 @@ import {
   _thinkingCapablePeers,
   _agentNotifyPeers,
   clearAgentNotifyCapabilities,
+  clearAgentNotifyLive,
   isAgentNotifyOptInLastKnown,
   initPeerLifecycle,
   type InspectedPeerRecord,
@@ -744,7 +745,9 @@ function _onRelayClose(closedRelay: RelayClient): void {
   if (hasQueuedItems()) _resetQueuedItems({ broadcast: true });
   _activePeers.clear();
   _thinkingCapablePeers.clear();
-  clearAgentNotifyCapabilities();
+  // Live opt-ins die with the relay, but last-known opt-in survives so the
+  // offline push fallback still works for owners who stay offline.
+  clearAgentNotifyLive();
   _setPeerShort("");
   _currentTurnId = null;
   resetSteerState();
@@ -1106,7 +1109,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
     };
     const delivered = _broadcastToActive(msg, (id) => _agentNotifyPeers.has(id));
     _sendNotifyToOfflineOwners(msg, isAgentNotifyOptInLastKnown);
-    return { delivered };
+    return { delivered, reachable: _relay != null };
   });
   _registerReceivedImageRenderer(pi);
 

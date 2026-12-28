@@ -54,7 +54,12 @@ interface SendDetails {
 /** Dispatches a model-initiated owner notification. Returns how many
  *  connected, opted-in owners received it live (offline opted-in owners
  *  are pushed by the relay via the offline fallback, fire-and-forget). */
-export type NotifyOwnerFn = (message: string) => { delivered: number };
+export type NotifyOwnerFn = (message: string) => {
+  delivered: number;
+  /** False when the relay is down: neither live delivery nor the offline
+   *  push fallback can run, so the tool must not claim success. */
+  reachable: boolean;
+};
 
 export function registerAgentTools(
   pi: ExtensionAPI,
@@ -272,7 +277,13 @@ export function registerAgentTools(
           details: { delivered: 0 },
         };
       }
-      const { delivered } = notifyOwner(message);
+      const { delivered, reachable } = notifyOwner(message);
+      if (!reachable) {
+        return {
+          content: [{ type: "text", text: "Refused: pi-tether is not connected to a relay; the notification was not sent." }],
+          details: { delivered: 0 },
+        };
+      }
       lastNotify = { message, at: now };
       const text = delivered > 0
         ? `Notification sent to ${delivered} connected owner(s).`
