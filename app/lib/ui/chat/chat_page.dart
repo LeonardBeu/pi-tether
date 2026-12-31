@@ -1,3 +1,5 @@
+import 'package:app/config/dependencies.dart';
+import 'package:app/data/completion/file_completion_repository.dart';
 import 'package:app/data/preferences/preferences.dart';
 import 'package:app/domain/session_state.dart';
 import 'package:app/pairing/storage.dart';
@@ -462,6 +464,12 @@ class ChatPage extends StatelessWidget {
       attachment: context.read<AttachmentViewModel>(),
       onOpenAttach: actionsEnabled
           ? () => _openAttach(context, context.read<AttachmentViewModel>())
+          : null,
+      // Remote @-file completion: resolves through the injector's
+      // repository singleton; InputBar hides the popup when it is null
+      // (offline / revoked) or when the Pi returns no matches.
+      onCompleteFiles: actionsEnabled
+          ? injector.get<IFileCompletionRepository>().completeFiles
           : null,
       initialDraft: vm.draft,
       onDraftChanged: vm.setDraft,

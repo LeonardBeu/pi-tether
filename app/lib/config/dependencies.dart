@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:app/config/utils/injector.dart';
 import 'package:app/data/actions/actions_repository.dart';
+import 'package:app/data/completion/file_completion_repository.dart';
 import 'package:app/data/mesh/mesh_client.dart';
 import 'package:app/data/mesh/mesh_sync_service.dart';
 import 'package:app/data/local/boxes.dart';
@@ -117,6 +118,9 @@ Future<void> setupDependencies() async {
   // Repositories
   _injector.addRepository<IActionsRepository>(
     () => ActionsRepository(_injector.get<ConnectionManager>()),
+  );
+  _injector.addRepository<IFileCompletionRepository>(
+    () => FileCompletionRepository(_injector.get<ConnectionManager>()),
   );
 
   // ViewModels

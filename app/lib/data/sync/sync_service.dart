@@ -755,6 +755,9 @@ class SyncService extends Service {
       case ActionOk():
       case ActionError():
       case ModelsList():
+      case FileSuggestions():
+        // @-file completion replies are consumed by the completion
+        // repository, not by session sync.
         break;
     }
   }
