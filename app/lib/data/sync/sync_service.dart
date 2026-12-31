@@ -76,6 +76,38 @@ class SyncService extends Service {
   bool _pendingSyncRequest = false;
   Timer? _syncDebounce;
 
+  // History paging. [requestSync] always fetches the newest page (offset 0)
+  // and SUBSTITUTES the cache; [loadOlderHistory] pages backwards with a
+  // growing offset and PREPENDS older pages while the Pi reports
+  // `truncated`. Page size matches the Pi's default server cap.
+  static const int _historyPageSize = 30;
+  bool _historyHasMore = false;
+  int _nextHistoryOffset = 0;
+  bool _olderPageInFlight = false;
+  // Bumped on every session switch / wipe. Older-page targets carry the
+  // generation they were asked in, so a late reply from a previous
+  // session is dropped even if it targets the same (epk, room) again.
+  int _pagingGeneration = 0;
+
+  // Older-page request ids → the session they were asked for, so a
+  // late reply for a previous chat is dropped instead of merged into
+  // the current one. Entries are removed only when their reply lands;
+  // they are never cleared wholesale (that would reclassify a late
+  // reply as a newest-page reply).
+  final Map<String, ({String epk, String room, int offset, int gen})>
+      _olderPageTargets = {};
+
+  void _resetHistoryPaging() {
+    _historyHasMore = false;
+    _nextHistoryOffset = 0;
+    _olderPageInFlight = false;
+    // NOTE: _olderPageTargets is NOT cleared here. A late older-page
+    // reply for the previous chat must still find its target so
+    // _applyHistory can drop it by (epk, room) mismatch — clearing
+    // would make it look like a newest-page reply and substitute the
+    // new chat's cache with the old chat's events.
+  }
+
   // Whether the active session's agent is currently producing a reply. Spans
   // the WHOLE turn (send/echo → agent_done), not just the token-streaming
   // window — restoring the old broad "working" signal. Mirrored into the
@@ -154,6 +186,8 @@ class SyncService extends Service {
     // the Pi, and Home keeps showing it via the relay's per-room
     // `meta.working` broadcast.
     _resetTurnState();
+    _pagingGeneration++;
+    _resetHistoryPaging();
     _activeEpk = epk;
     _activeRoomId = room;
     await _loadIndex();
@@ -385,10 +419,47 @@ class SyncService extends Service {
       return;
     }
     _pendingSyncRequest = false;
+    // Newest page: reset paging so the reply SUBSTITUTES the cache and
+    // the next older page starts right before it. In-flight older-page
+    // targets stay recorded — a late older reply is merged only if it
+    // still targets this chat (see [_applyHistory]).
+    _historyHasMore = false;
+    _nextHistoryOffset = 0;
     // Plan/73 — declare thinking capability: the Pi only streams
     // `thinking_chunk` / thinking history events to declaring apps.
-    ch.send(SessionSync(id: _newId(), thinking: true));
+    ch.send(
+      SessionSync(id: _newId(), limit: _historyPageSize, thinking: true),
+    );
   }
+
+  /// Fetch the next OLDER page of history (scroll-to-top). No-op when
+  /// the newest page was not truncated, a page is already in flight, or
+  /// the channel is down. The reply is prepended by [_applyHistory].
+  void loadOlderHistory() {
+    final ch = _conn.channel;
+    if (ch == null || _activeEpk == null) return;
+    if (!_historyHasMore || _olderPageInFlight) return;
+    _olderPageInFlight = true;
+    final id = _newId();
+    _olderPageTargets[id] = (
+      epk: _activeEpk!,
+      room: _activeRoomId,
+      offset: _nextHistoryOffset,
+      gen: _pagingGeneration,
+    );
+    ch.send(
+      SessionSync(
+        id: id,
+        limit: _historyPageSize,
+        offset: _nextHistoryOffset,
+        thinking: true,
+      ),
+    );
+  }
+
+  /// Whether older history exists beyond what is loaded. Read by the
+  /// chat UI to decide whether scroll-to-top should page.
+  bool get historyHasMore => _historyHasMore;
 
   /// Plan/28 — `session_new` acked: wipe the active session's rows + index.
   Future<void> clearActiveSession() async {
@@ -407,6 +478,11 @@ class SyncService extends Service {
       _idToSeq.clear();
       _nextSeq = 0;
       _indexLoaded = true;
+      _pagingGeneration++;
+      _resetHistoryPaging();
+      // Session wiped: the generation bump invalidates pending
+      // older-page targets, so a late reply is dropped instead of
+      // resurrecting rows into the empty box.
       final idx = _boxes.sessionsIndexBox();
       await idx.delete(LocalBoxes.sessionKey(epk, room));
     });
@@ -712,26 +788,78 @@ class SyncService extends Service {
     final epk = _activeEpk;
     if (epk == null) return;
     final room = _activeRoomId;
+    // Older-page reply? Its request id was recorded by loadOlderHistory.
+    // A reply for a chat we have since left is dropped, not merged.
+    final olderTarget = _olderPageTargets.remove(h.inReplyTo);
+    final isOlderPage =
+        olderTarget != null &&
+        olderTarget.gen == _pagingGeneration &&
+        olderTarget.epk == epk &&
+        olderTarget.room == room;
+    if (olderTarget != null && !isOlderPage) {
+      // Stale reply (previous session / room / wipe). Drop it WITHOUT
+      // clearing _olderPageInFlight: a newer request may be in flight
+      // and its guard must not be released by a stale reply.
+      return;
+    }
+    if (isOlderPage) {
+      _olderPageInFlight = false;
+      // Next offset from THIS page's requested offset — a reconnect
+      // newest-page reply may have reset the counter in the meantime.
+      _nextHistoryOffset = olderTarget.offset + h.events.length;
+      _historyHasMore = h.truncated;
+    } else {
+      _nextHistoryOffset = h.events.length;
+      _historyHasMore = h.truncated;
+    }
     final rows = _convertHistory(h.events);
     final historyIds = {for (final r in rows) _key(r.role, r.id)};
     await _enqueue(() async {
       final box = await _boxes.msgsBox(epk, room);
-      // Preserve local pending user rows the Pi hasn't echoed yet.
-      final preserved = <MessageRecord>[];
-      for (final v in box.values) {
-        final r = MessageRecord.fromJson(_coerce(v));
-        if (r.role == MsgRole.user &&
-            r.pending &&
-            !historyIds.contains(_key(r.role, r.id))) {
-          preserved.add(r);
+      final List<MessageRecord> desired;
+      if (isOlderPage) {
+        // PREPEND: older rows first (in server order), then everything
+        // already loaded. Dedupe by (role, id) — live events arriving
+        // between pages shift the offset window, so a boundary row can
+        // legitimately appear in both pages. Pending rows stay put:
+        // they are part of the existing set, newest at the end.
+        final existing = [
+          for (final v in box.values) MessageRecord.fromJson(_coerce(v)),
+        ]..sort((a, b) => a.seq.compareTo(b.seq));
+        final seen = {for (final r in existing) _key(r.role, r.id)};
+        final older = <MessageRecord>[];
+        for (final r in rows) {
+          // `seen` also dedupes duplicate keys WITHIN the incoming page.
+          if (seen.add(_key(r.role, r.id))) older.add(r);
         }
+        // An older page with zero NEW rows means the Pi has no older
+        // events to give (old extensions ignore `offset` and re-send
+        // the newest page) — stop paging instead of re-requesting
+        // forever on every scroll-to-top.
+        if (older.isEmpty) _historyHasMore = false;
+        desired = [
+          for (var i = 0; i < older.length; i++) older[i].copyWith(seq: i),
+          for (var j = 0; j < existing.length; j++)
+            existing[j].copyWith(seq: older.length + j),
+        ];
+      } else {
+        // Newest page: SUBSTITUTE. Preserve local pending user rows the
+        // Pi hasn't echoed yet.
+        final preserved = <MessageRecord>[];
+        for (final v in box.values) {
+          final r = MessageRecord.fromJson(_coerce(v));
+          if (r.role == MsgRole.user &&
+              r.pending &&
+              !historyIds.contains(_key(r.role, r.id))) {
+            preserved.add(r);
+          }
+        }
+        desired = <MessageRecord>[
+          for (var i = 0; i < rows.length; i++) rows[i].copyWith(seq: i),
+          for (var j = 0; j < preserved.length; j++)
+            preserved[j].copyWith(seq: rows.length + j),
+        ];
       }
-      // Desired ordered state: history (seq = index) then preserved pending.
-      final desired = <MessageRecord>[
-        for (var i = 0; i < rows.length; i++) rows[i].copyWith(seq: i),
-        for (var j = 0; j < preserved.length; j++)
-          preserved[j].copyWith(seq: rows.length + j),
-      ];
       // Reconcile the box to `desired` with the MINIMUM number of writes.
       //
       // The old path did `box.clear()` + re-put every row. Hive emits a watch

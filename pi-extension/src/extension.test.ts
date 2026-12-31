@@ -3901,6 +3901,66 @@ describe("session sync", () => {
     expect(h.inner["truncated"]).toBe(true);
   });
 
+  test("offset pages backwards: offset 30 of 50 returns events 0..19, truncated false", async () => {
+    delete process.env["PI_TETHER_SYNC_LIMIT"];  // default 30
+    await _pairForTest("peer-ss-offset-1");
+
+    const ts = 1_700_000_000_000;
+    _setSessionStartedAtForTest(ts);
+    _setMessageBufferForTest(
+      Array.from({ length: 50 }, (_, i) => ({
+        role: "user",
+        content: `m${i}`,
+        timestamp: ts + i,
+      } as { role: string; content: unknown; timestamp: number })),
+    );
+
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    routeClientMessage(
+      { type: "session_sync", id: "req-offset-1", limit: 30, offset: 30 },
+      { abort: () => undefined },
+    );
+
+    const h = (relayRef.current!.send.mock.calls.slice(sendsBefore).map((c) => c[0] as string))
+      .map(decodeSentCt)
+      .find((d) => d.inner.type === "session_history")!;
+    const events = h.inner["events"] as Array<{ ts: number }>;
+    expect(events.length).toBe(20);
+    expect(events[0]!.ts).toBe(ts + 0);   // oldest page: indices 0..19
+    expect(events[19]!.ts).toBe(ts + 19);
+    expect(h.inner["truncated"]).toBe(false);  // start == 0: nothing older
+  });
+
+  test("offset 10 of 50 returns events 10..39, truncated true", async () => {
+    delete process.env["PI_TETHER_SYNC_LIMIT"];  // default 30
+    await _pairForTest("peer-ss-offset-2");
+
+    const ts = 1_700_000_000_000;
+    _setSessionStartedAtForTest(ts);
+    _setMessageBufferForTest(
+      Array.from({ length: 50 }, (_, i) => ({
+        role: "user",
+        content: `m${i}`,
+        timestamp: ts + i,
+      } as { role: string; content: unknown; timestamp: number })),
+    );
+
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    routeClientMessage(
+      { type: "session_sync", id: "req-offset-2", limit: 30, offset: 10 },
+      { abort: () => undefined },
+    );
+
+    const h = (relayRef.current!.send.mock.calls.slice(sendsBefore).map((c) => c[0] as string))
+      .map(decodeSentCt)
+      .find((d) => d.inner.type === "session_history")!;
+    const events = h.inner["events"] as Array<{ ts: number }>;
+    expect(events.length).toBe(30);
+    expect(events[0]!.ts).toBe(ts + 10);
+    expect(events[29]!.ts).toBe(ts + 39);
+    expect(h.inner["truncated"]).toBe(true);  // events 0..9 still older
+  });
+
   test("PI_TETHER_SYNC_LIMIT=10 → server respects env override", async () => {
     process.env["PI_TETHER_SYNC_LIMIT"] = "10";
     await _pairForTest("peer-ss-mirror-6");

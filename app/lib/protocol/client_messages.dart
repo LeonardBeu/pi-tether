@@ -170,17 +170,28 @@ class PairRequest extends ClientMessage {
 class SessionSync extends ClientMessage {
   final String id;
   final int? limit;
+  /// Number of newest events to skip: `offset: 0` (omitted) asks for the
+  /// latest page; larger values page backwards through older history.
+  /// The Pi clamps `limit` to its server cap; `truncated` on the reply
+  /// says whether older events remain.
+  final int? offset;
   /// Plan/73 — declares this app can render thinking content; the Pi only
   /// streams `thinking_chunk` / thinking history events to declaring senders
   /// (older apps turn every unknown delta into a persisted error bubble).
   final bool thinking;
-  SessionSync({required this.id, this.limit, this.thinking = false});
+  SessionSync({
+    required this.id,
+    this.limit,
+    this.offset,
+    this.thinking = false,
+  });
 
   @override
   Map<String, dynamic> toJson() => {
     'type': 'session_sync',
     'id': id,
     if (limit != null) 'limit': limit,
+    if (offset != null && offset != 0) 'offset': offset,
     if (thinking) 'thinking': true,
   };
 }
