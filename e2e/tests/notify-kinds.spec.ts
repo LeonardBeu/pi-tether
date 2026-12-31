@@ -3,7 +3,7 @@
  * through the same notify pipeline the offline drop uses; a fake subscription
  * in the relay store makes spawn_notify deliver via the override sender to
  * the mock's /push recorder. Asserts the notify policy: turn-end and
- * questions push (tags peer:<id>:<frame-id-or-ct>), tool results stay silent.
+ * questions push (constant per-chat tag), tool results stay silent.
  */
 import { expect, test } from "@playwright/test";
 import { getMockState, resetMock } from "./seed.ts";
@@ -57,18 +57,18 @@ test("notify kinds: turn ended and asked-user push, tool results stay silent", a
   const done = await pushWith("Turn complete");
   expect(done, "agent_done push missing").toBeDefined();
   expect(done!["title"]).toBe("Pi Tether");
-  // No frame id → tag falls back to the ct name.
-  expect(done!["tag"]).toBe(`peer:${PEER}:agent_done`);
+  // Tag is constant per chat (preview endpoint has no room → peer only).
+  expect(done!["tag"]).toBe(`peer:${PEER}`);
 
-  // 2. ASKED-USER: select with title → title as body; frame id goes into the
-  //    tag (I4 — a replayed push replaces its twin instead of stacking).
+  // 2. ASKED-USER: select with title → title as body; same per-chat tag
+  //    as the turn-end push, so the newest replaces the previous one.
   await inject({
     type: "extension_ui_request",
     payload: { method: "select", title: "Pick your model", id: "nk_1" },
   });
   const ask = await pushWith("Pick your model");
   expect(ask, "ask push missing").toBeDefined();
-  expect(ask!["tag"]).toBe(`peer:${PEER}:nk_1`);
+  expect(ask!["tag"]).toBe(`peer:${PEER}`);
 
   // 3. SILENT: tool_result (even an error) must not push — owner-reported
   //    spam. Give the pipeline a beat, then assert no such push ever lands.
@@ -83,6 +83,7 @@ test("notify kinds: turn ended and asked-user push, tool results stay silent", a
     "tool_result must stay silent",
   ).toHaveLength(0);
 
-  // Tags differ between the two pushing kinds.
-  expect(done!["tag"]).not.toBe(ask!["tag"]);
+  // Both pushing kinds share the per-chat tag, so the newest replaces
+  // the previous notification instead of stacking.
+  expect(done!["tag"]).toBe(ask!["tag"]);
 });

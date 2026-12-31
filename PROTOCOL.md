@@ -392,12 +392,12 @@ two kinds push:
   text as fallback). `notify` and every other kind — including unknown ones —
   stay silent.
 
-Payload: `{"title":"Pi Tether","body":"…","tag":"peer:<dest>:<suffix>"}`.
-The suffix is the frame's own id (`id` for questions, `in_reply_to` for
-turn-end; the frame type when absent), so a replayed push **replaces** its
-twin in the notification tray instead of stacking. Long bodies are truncated
-at a UTF-8 character boundary so the payload fits the push service's
-4096-byte limit.
+Payload: `{"title":"Pi Tether","body":"…","tag":"peer:<sender>:<room>"}`.
+The tag is constant per sender chat (sender peer + sender `room_id`)
+— `peer:<sender>` when no room is known — so the newest push for a
+chat **replaces** the previous one in the notification tray instead
+of stacking one per turn (including replays). Long bodies are truncated at a UTF-8 character boundary so
+the payload fits the push service's 4096-byte limit.
 
 A question fired while the owner is away is **re-announced on reconnect**:
 the `session_sync` handler replays every pending ask_user flow (UI, headless,

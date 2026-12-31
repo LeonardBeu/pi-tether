@@ -70,24 +70,24 @@ fn should_notify_maps_every_ct() {
     let dest = "peer-xyz";
 
     // agent_done → "Turn complete".
-    let p = should_notify(dest, &ct(r#"{"type":"agent_done"}"#)).unwrap();
+    let p = should_notify(dest, None, &ct(r#"{"type":"agent_done"}"#)).unwrap();
     assert_eq!(p.body, "Turn complete");
     assert_eq!(p.title, "Pi Tether");
-    assert_eq!(p.tag, "peer:peer-xyz:agent_done");
+    assert_eq!(p.tag, "peer:peer-xyz");
 
     // extension_ui_request with an interactive method → title, then the
     // first question text, then the generic fallback.
-    let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"select","title":"Pick one"}"#)).unwrap();
+    let p = should_notify(dest, None, &ct(r#"{"type":"extension_ui_request","method":"select","title":"Pick one"}"#)).unwrap();
     assert_eq!(p.body, "Pick one");
-    assert_eq!(p.tag, "peer:peer-xyz:extension_ui_request");
-    let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"confirm","questions":[{"question":"Delete everything?"}]}"#)).unwrap();
+    assert_eq!(p.tag, "peer:peer-xyz");
+    let p = should_notify(dest, None, &ct(r#"{"type":"extension_ui_request","method":"confirm","questions":[{"question":"Delete everything?"}]}"#)).unwrap();
     assert_eq!(p.body, "Delete everything?");
-    let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"input"}"#)).unwrap();
+    let p = should_notify(dest, None, &ct(r#"{"type":"extension_ui_request","method":"input"}"#)).unwrap();
     assert_eq!(p.body, "Pi is asking you something");
-    let p = should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"editor","title":"Edit this"}"#)).unwrap();
+    let p = should_notify(dest, None, &ct(r#"{"type":"extension_ui_request","method":"editor","title":"Edit this"}"#)).unwrap();
     assert_eq!(p.body, "Edit this");
     // A non-interactive method (e.g. a status `notify`) stays silent.
-    assert!(should_notify(dest, &ct(r#"{"type":"extension_ui_request","method":"notify","title":"hi"}"#)).is_none());
+    assert!(should_notify(dest, None, &ct(r#"{"type":"extension_ui_request","method":"notify","title":"hi"}"#)).is_none());
 
     // Everything else is silent: messages, tool results, streaming chunks,
     // unknown types, and malformed payloads.
@@ -102,29 +102,51 @@ fn should_notify_maps_every_ct() {
         "not json at all",
     ] {
         assert!(
-            should_notify(dest, &ct(frame)).is_none(),
+            should_notify(dest, None, &ct(frame)).is_none(),
             "{frame} must not notify"
         );
     }
 
     // invalid base64 ct → no payload (cannot parse).
-    assert!(should_notify(dest, "!!!not-base64!!!").is_none());
+    assert!(should_notify(dest, None, "!!!not-base64!!!").is_none());
 }
 
 #[test]
-fn should_notify_tag_uses_frame_id_and_truncates_utf8_safely() {
+fn should_notify_tag_is_per_room_and_truncates_utf8_safely() {
     let dest = "peer-xyz";
 
-    // I4: the frame's own id goes into the tag, so a replayed push replaces
-    // its twin instead of stacking; falls back to the ct name when absent.
+    // The tag is constant per (sender, room): different kinds and frame
+    // ids in the same room share one tag, so the newest push replaces the
+    // previous one instead of stacking. Different rooms get different
+    // tags; no room falls back to `peer:<sender>`.
     let p = should_notify(
         dest,
+        Some("room-1"),
         &ct(r#"{"type":"extension_ui_request","method":"select","title":"Pick one","id":"req_7"}"#),
     )
     .unwrap();
-    assert_eq!(p.tag, "peer:peer-xyz:req_7");
-    let p = should_notify(dest, &ct(r#"{"type":"agent_done","in_reply_to":"turn_3"}"#)).unwrap();
-    assert_eq!(p.tag, "peer:peer-xyz:turn_3");
+    assert_eq!(p.tag, "peer:peer-xyz:room-1");
+    let p = should_notify(
+        dest,
+        Some("room-1"),
+        &ct(r#"{"type":"agent_done","in_reply_to":"turn_3"}"#),
+    )
+    .unwrap();
+    assert_eq!(p.tag, "peer:peer-xyz:room-1");
+    let p = should_notify(
+        dest,
+        Some("room-2"),
+        &ct(r#"{"type":"agent_done","in_reply_to":"turn_3"}"#),
+    )
+    .unwrap();
+    assert_eq!(p.tag, "peer:peer-xyz:room-2");
+    let p = should_notify(
+        dest,
+        None,
+        &ct(r#"{"type":"agent_done","in_reply_to":"turn_3"}"#),
+    )
+    .unwrap();
+    assert_eq!(p.tag, "peer:peer-xyz");
 
     // I1: a multi-byte question longer than the sender's plaintext cap is cut
     // at a char boundary; the serialized payload then fits and stays valid UTF-8.
@@ -134,6 +156,7 @@ fn should_notify_tag_uses_frame_id_and_truncates_utf8_safely() {
     let frame = format!(r#"{{"type":"extension_ui_request","method":"input","title":"{}"}}"#, long);
     let p = should_notify(
         dest,
+        None,
         &base64::engine::general_purpose::STANDARD.encode(frame),
     )
     .unwrap();

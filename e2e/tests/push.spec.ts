@@ -5,8 +5,9 @@
  * drop uses, and the mock's /push recorder captures the payload. Under the
  * notify policy only question frames (extension_ui_request select/confirm/
  * input/editor) and turn-end (agent_done) push, so the injected frame is a
- * question carrying an id — the tag assertion covers both the trigger and
- * the frame-id tag (replay dedup).
+ * question carrying an id — the tag assertion covers both the trigger
+ * and the constant per-chat tag (preview endpoint has no room → peer
+ * only, so the newest push replaces the previous one).
  *
  * Environment note: headless Chrome on this box cannot complete a REAL
  * FCM push registration (subscribe rejects "Registration failed -
@@ -118,8 +119,9 @@ test("push: enable() subscribes; offline drop notifies via override sender", asy
     (p) => typeof p["body"] === "string" && (p["body"] as string).includes("Push e2e question"),
   ) as Record<string, unknown>;
   expect(entry["title"]).toBe("Pi Tether");
-  // Tag carries the frame's own id (I4) — a replayed push replaces this one.
-  expect(entry["tag"]).toBe(`peer:${peer}:push_e1`);
+  // Tag is constant per chat (preview endpoint has no room → peer only),
+  // so a new push replaces this one instead of stacking.
+  expect(entry["tag"]).toBe(`peer:${peer}`);
 });
 
 // Real push delivery into the SW cannot be exercised headless on this box
