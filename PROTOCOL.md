@@ -317,6 +317,10 @@ ClientMessage `session_sync` gains `thinking?` (per-sender declaration):
 
 The extension memorizes the capability per peer from the first sync that declares it; `thinking_chunk` goes only to those owners.
 
+### History paging (`offset`)
+
+`session_sync` returns a window of at most `limit` events (server-clamped to `PI_TETHER_SYNC_LIMIT`, default 30). `offset` (default 0) skips that many newest events, so the app pages backwards: `offset: 0` is the newest page; each older page uses `offset += <events returned>`. The reply's `truncated: true` means older events remain beyond the returned window. An offset-0 reply SUBSTITUTES the app's cache; an older-page reply is PREPENDED (dedupe by `(role, id)` — live events arriving between pages shift the window). Old extensions ignore `offset` and always return the newest page, so paging degrades to the previous single-page behaviour.
+
 ServerMessage `thinking_chunk` — reasoning delta of the current turn, same turn binding as `agent_chunk`:
 
 ```jsonc
@@ -350,6 +354,41 @@ Thinking text is truncated to **16 KB** per event with the `… (truncated)` suf
 `ct` is Base64 of cleartext JSON (not ciphertext/E2E) — the relay operator reads the reasoning deltas, like all other frames. Relay unchanged.
 
 Details in `plan/73-thinking-content.md`.
+
+---
+
+## @-file completion
+
+Remote equivalent of the TUI's `@` autocomplete: the app shows a suggestion popup while the user types an `@token`; picking one inserts `@<path>` into the composer. On submit the message is plain text — no file content is inlined; the model reads the file itself, exactly like the TUI.
+
+### Wire
+
+```jsonc
+// App → Pi: query is the raw text typed after `@` (no `@`, no quotes)
+{ "type": "file_complete", "id": "<uuid>", "query": "src/in" }
+
+// Pi → App: correlated by in_reply_to
+{
+  "type": "file_suggestions",
+  "in_reply_to": "<uuid>",
+  "suggestions": [
+    { "path": "src/index.ts", "is_dir": false, "label": "index.ts" },
+    { "path": "src/lib/", "is_dir": true, "label": "lib/" }
+  ]
+}
+```
+
+### Search
+
+The Pi searches from the session `cwd`, mirroring `pi-tui`'s `CombinedAutocompleteProvider`:
+
+- If `fd` is on `PATH`, fuzzy search via `fd` (respects `.gitignore`, `--hidden`, excludes `.git`), scored like Pi (exact filename > prefix > filename substring > path substring, directories +10), top 20. A query containing `/` is scoped to the directory before the last `/` when it exists.
+- Otherwise (or on `fd` failure/timeout), prefix directory listing: case-insensitive name-prefix match in the target directory, directories first then alphabetical, capped at 20.
+- Empty query lists the cwd (prefix mode).
+
+`path` is the display path to insert after `@` (directories carry a trailing `/` so the popup drills in); `label` is the basename. The app quotes the insertion (`@"path with spaces"`) when the path contains a space.
+
+Relay unchanged (opaque `ct` forward). No capability gate — older PIs just ignore `file_complete` and the popup stays empty.
 
 ---
 
@@ -406,12 +445,14 @@ owners, so the relay needs no opt-in state):
   text as fallback). `notify` and every other kind — including unknown ones —
   stay silent.
 
-Payload: `{"title":"Pi Tether","body":"…","tag":"peer:<dest>:<suffix>"}`.
-The suffix is the frame's own id (`id` for questions, `in_reply_to` for
-turn-end; the frame type when absent), so a replayed push **replaces** its
-twin in the notification tray instead of stacking. Long bodies are truncated
-at a UTF-8 character boundary so the payload fits the push service's
-4096-byte limit.
+Payload: `{"title":"Pi Tether","body":"…","tag":"peer:<sender>:<room>"}`.
+Automatic event tags are constant per sender chat (sender peer + sender
+`room_id`) — `peer:<sender>` when no room is known — so the newest push
+for a chat **replaces** the previous one in the notification tray instead
+of stacking one per turn (including replays). For `agent_notify`, the tag
+appends the frame's `id` (or `in_reply_to`) so distinct notifications stack
+instead of replacing one another. Long bodies are truncated at a UTF-8
+character boundary so the payload fits the push service's 4096-byte limit.
 
 A question fired while the owner is away is **re-announced on reconnect**:
 the `session_sync` handler replays every pending ask_user flow (UI, headless,

@@ -170,16 +170,25 @@ class PairRequest extends ClientMessage {
 class SessionSync extends ClientMessage {
   final String id;
   final int? limit;
+
+  /// Number of newest events to skip: `offset: 0` (omitted) asks for the
+  /// latest page; larger values page backwards through older history.
+  /// The Pi clamps `limit` to its server cap; `truncated` on the reply
+  /// says whether older events remain.
+  final int? offset;
+
   /// Plan/73 — declares this app can render thinking content; the Pi only
   /// streams `thinking_chunk` / thinking history events to declaring senders
   /// (older apps turn every unknown delta into a persisted error bubble).
   final bool thinking;
+
   /// Declares the owner allows model-initiated `agent_notify` frames.
   /// Omitted when false (the Pi treats absence as disabled, latest-sync-wins).
   final bool agentNotify;
   SessionSync({
     required this.id,
     this.limit,
+    this.offset,
     this.thinking = false,
     this.agentNotify = true,
   });
@@ -189,6 +198,7 @@ class SessionSync extends ClientMessage {
     'type': 'session_sync',
     'id': id,
     if (limit != null) 'limit': limit,
+    if (offset != null && offset != 0) 'offset': offset,
     if (thinking) 'thinking': true,
     if (agentNotify) 'agent_notify': true,
   };
@@ -361,3 +371,18 @@ class ListModels extends ClientMessage {
   Map<String, dynamic> toJson() => {'type': 'list_models', 'id': id};
 }
 
+/// Remote @-file completion request. [query] is the raw text typed after
+/// `@` (no `@`, no quotes). The Pi replies with a `file_suggestions`
+/// message correlated by [id].
+class FileComplete extends ClientMessage {
+  final String id;
+  final String query;
+  FileComplete({required this.id, required this.query});
+
+  @override
+  Map<String, dynamic> toJson() => {
+    'type': 'file_complete',
+    'id': id,
+    'query': query,
+  };
+}

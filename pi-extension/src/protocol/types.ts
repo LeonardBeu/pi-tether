@@ -192,6 +192,7 @@ export type ClientMessage =
       type: "session_sync";
       id: string;
       limit?: number;
+      offset?: number;
       thinking?: boolean;
       agent_notify?: boolean;
     }
@@ -204,6 +205,9 @@ export type ClientMessage =
   | { type: "model_set"; id: string; provider: string; model_id: string }
   | { type: "thinking_set"; id: string; level: ThinkingLevel }
   | { type: "list_models"; id: string }
+  // Remote @-file completion: `query` is the raw text typed after `@`
+  // (no `@`, no quotes). Reply is `file_suggestions`.
+  | { type: "file_complete"; id: string; query: string }
   // Plan/57 — interactive extension prompt response (ask_user via pi-ask).
   // Mirrors RpcExtensionUIResponse; the optional `ask` envelope carries
   // pi-ask's structured answer so multi/preview/notes survive the round-trip.
@@ -216,6 +220,14 @@ export type ClientMessage =
  * (e.g. `"image/jpeg"`). The Pi maps `{ data, mime }` → the SDK's
  * `{ type:"image", data, mimeType }` before handing it to the model.
  */
+export interface FileSuggestion {
+  /** Display path as typed after `@` (e.g. `src/index.ts`, `lib/`). */
+  path: string;
+  is_dir: boolean;
+  /** Basename shown bold in the picker (e.g. `index.ts`, `lib/`). */
+  label: string;
+}
+
 export interface WireImage {
   /** Base64-encoded image bytes (compressed app-side). */
   data: string;
@@ -351,6 +363,10 @@ export type ServerMessage =
   | { type: "action_ok"; in_reply_to: string; action: ActionName }
   | { type: "action_error"; in_reply_to: string; action: ActionName; error: string }
   | { type: "models_list"; in_reply_to: string; models: WireModel[]; current?: WireModel }
+  // Reply to `file_complete`. Suggestions are paths relative to the
+  // session cwd (or absolute / `~/` when the query used one); directories
+  // carry a trailing `/` and `is_dir: true` so the app can drill in.
+  | { type: "file_suggestions"; in_reply_to: string; suggestions: FileSuggestion[] }
   // Plan/57 — interactive extension prompt (ask_user via pi-ask). Mirrors
   // RpcExtensionUIRequest (select/confirm/input/editor/notify); the optional
   // `ask` envelope carries pi-ask's full question so the app renders richly.

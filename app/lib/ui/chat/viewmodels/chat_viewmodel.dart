@@ -349,6 +349,11 @@ class ChatViewModel extends ViewModel<ChatState> {
 
   Future<void> cancel(String targetId) => _sync.cancel(targetId);
 
+  /// Scroll-to-top: page one older batch of history from the Pi.
+  void loadOlderHistory() => _sync.loadOlderHistory();
+
+  bool get historyHasMore => _sync.historyHasMore;
+
   Future<void> approveTool(String toolCallId, ApproveDecision decision) =>
       _sync.approveTool(toolCallId, decision);
 

@@ -20,9 +20,10 @@ use sender::PushSender;
 use store::PushStore;
 
 /// The notification payload shape the web client expects:
-/// `{"title":"Pi Tether","body":"<line>","tag":"peer:<dest>:<kind>"}`.
-/// The tag makes repeats of the SAME kind replace each other while distinct
-/// kinds (or distinct messages within a kind) stack instead of clobbering.
+/// `{"title":"Pi Tether","body":"<line>","tag":"peer:<sender>:<room>"}`.
+/// The tag is constant per sender chat (sender peer + sender room), so
+/// the browser replaces the previous notification for that chat with the
+/// newest one instead of stacking one per turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushPayload {
     pub title: String,
@@ -65,10 +66,19 @@ fn first_question_text(frame: &serde_json::Value) -> Option<String> {
 /// owners who opted in via `session_sync.agent_notify`, so the relay needs
 /// no opt-in state of its own.
 ///
-/// The tag carries the frame's own id (`id` for questions, `in_reply_to` for
-/// turn-end) when present, so a replayed push replaces its twin in the
-/// notification tray instead of stacking a duplicate (I4).
-pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
+/// Existing automatic events use a constant tag per sender chat —
+/// `peer:<sender>:<room>` when a non-empty room is known, `peer:<sender>`
+/// otherwise — so the newest push replaces the previous one in the
+/// notification tray. `agent_notify` appends its frame id (or
+/// `in_reply_to`) so distinct model-initiated notifications stack instead
+/// of replacing one another. Group by the *sender* (peer + hello `room_id`,
+/// one per Pi chat): the destination room is always "main" for app peers,
+/// so grouping by destination would collapse every chat into one slot.
+pub fn should_notify(
+    sender_peer: &str,
+    sender_room: Option<&str>,
+    ct: &str,
+) -> Option<PushPayload> {
     let decoded = B64.decode(ct).ok()?;
     // Undecodable base64 or non-JSON payload → silent.
     let frame: serde_json::Value = serde_json::from_slice(&decoded).unwrap_or_default();
@@ -111,7 +121,15 @@ pub fn should_notify(dest_peer: &str, ct: &str) -> Option<PushPayload> {
     // fits, always at a UTF-8 char boundary so multi-byte characters never
     // split (I1). Escaping only inflates, so cutting `over` raw bytes always
     // removes at least that many serialized bytes — one pass converges.
-    let tag = format!("peer:{dest_peer}:{suffix}");
+    let tag = match sender_room.filter(|r| !r.is_empty()) {
+        Some(room) => format!("peer:{sender_peer}:{room}"),
+        None => format!("peer:{sender_peer}"),
+    };
+    let tag = if ct_name == "agent_notify" {
+        format!("{tag}:{suffix}")
+    } else {
+        tag
+    };
     let mut body = body;
     loop {
         let json = serde_json::json!({"title": "Pi Tether", "body": body, "tag": tag}).to_string();
@@ -205,10 +223,11 @@ pub fn spawn_notify(
 mod tests {
     use super::*;
 
-    /// Base64-encode a frame JSON and run the pipeline; assert title/body/tag.
+    /// Base64-encode a frame JSON and run the pipeline for room "r1";
+    /// assert title/body/tag.
     fn notify(frame: serde_json::Value) -> PushPayload {
         let ct = B64.encode(serde_json::to_vec(&frame).unwrap());
-        should_notify("p1", &ct).expect("known type must notify")
+        should_notify("p1", Some("r1"), &ct).expect("known type must notify")
     }
 
     #[test]
@@ -221,7 +240,7 @@ mod tests {
         assert_eq!(p.title, "Pi Tether");
         assert_eq!(p.body, "Tests passed: 42 passed, 0 failed.");
         // Unique id → distinct tag, so consecutive notifications stack.
-        assert_eq!(p.tag, "peer:p1:n1");
+        assert_eq!(p.tag, "peer:p1:r1:n1");
     }
 
     #[test]
@@ -232,7 +251,7 @@ mod tests {
         ] {
             let ct = B64.encode(serde_json::to_vec(&frame).unwrap());
             assert!(
-                should_notify("p1", &ct).is_none(),
+                should_notify("p1", None, &ct).is_none(),
                 "{frame} must not notify"
             );
         }
@@ -243,7 +262,45 @@ mod tests {
         let p = notify(serde_json::json!({"type": "agent_done"}));
         assert_eq!(p.title, "Pi Tether");
         assert_eq!(p.body, "Turn complete");
-        assert_eq!(p.tag, "peer:p1:agent_done");
+        assert_eq!(p.tag, "peer:p1:r1");
+    }
+
+    /// The tag is constant per (peer, room): two different frames in the
+    /// same room — different kinds, different ids — share one tag, so the
+    /// newest replaces the previous notification. Different rooms get
+    /// different tags; no room falls back to `peer:<sender>`.
+    #[test]
+    fn tag_is_constant_per_peer_and_room() {
+        let q = B64.encode(
+            serde_json::to_vec(&serde_json::json!({
+                "type": "extension_ui_request",
+                "method": "select",
+                "title": "Pick one",
+                "id": "req_7",
+            }))
+            .unwrap(),
+        );
+        let done = B64.encode(
+            serde_json::to_vec(&serde_json::json!({
+                "type": "agent_done",
+                "in_reply_to": "turn_3",
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            should_notify("p1", Some("r1"), &q).unwrap().tag,
+            "peer:p1:r1"
+        );
+        assert_eq!(
+            should_notify("p1", Some("r1"), &done).unwrap().tag,
+            "peer:p1:r1"
+        );
+        assert_eq!(
+            should_notify("p1", Some("r2"), &q).unwrap().tag,
+            "peer:p1:r2"
+        );
+        assert_eq!(should_notify("p1", None, &q).unwrap().tag, "peer:p1");
+        assert_eq!(should_notify("p1", Some(""), &q).unwrap().tag, "peer:p1");
     }
 
     /// Per-tool pushes were owner-reported spam: every tool_result is silent,
@@ -258,7 +315,7 @@ mod tests {
         ] {
             let ct = B64.encode(serde_json::to_vec(&frame).unwrap());
             assert!(
-                should_notify("p1", &ct).is_none(),
+                should_notify("p1", None, &ct).is_none(),
                 "{frame} must not notify"
             );
         }
@@ -273,7 +330,7 @@ mod tests {
             "questions": [{"question": "which?"}],
         }));
         assert_eq!(titled.body, "Pick a model");
-        assert_eq!(titled.tag, "peer:p1:extension_ui_request");
+        assert_eq!(titled.tag, "peer:p1:r1");
 
         let fallback = notify(serde_json::json!({
             "type": "extension_ui_request",
@@ -296,7 +353,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        assert!(should_notify("p1", &ct).is_none());
+        assert!(should_notify("p1", None, &ct).is_none());
     }
 
     /// The other interactive dialog methods (input, editor) are questions too;
@@ -326,7 +383,7 @@ mod tests {
             .unwrap(),
         );
         assert!(
-            should_notify("p1", &resolved).is_none(),
+            should_notify("p1", None, &resolved).is_none(),
             "notify method must stay silent"
         );
     }
@@ -343,7 +400,7 @@ mod tests {
         ] {
             let ct = B64.encode(serde_json::to_vec(&frame).unwrap());
             assert!(
-                should_notify("p1", &ct).is_none(),
+                should_notify("p1", None, &ct).is_none(),
                 "{frame} must not notify"
             );
         }
@@ -353,7 +410,10 @@ mod tests {
     fn silent_types_return_none() {
         for t in ["thinking_chunk", "agent_chunk", "tool_request"] {
             let ct = B64.encode(serde_json::to_vec(&serde_json::json!({"type": t})).unwrap());
-            assert!(should_notify("p1", &ct).is_none(), "{t} must not notify");
+            assert!(
+                should_notify("p1", None, &ct).is_none(),
+                "{t} must not notify"
+            );
         }
     }
 
@@ -363,11 +423,11 @@ mod tests {
     fn unknown_and_malformed_are_silent() {
         let ct = B64
             .encode(serde_json::to_vec(&serde_json::json!({"type": "brand_new_thing"})).unwrap());
-        assert!(should_notify("p1", &ct).is_none());
+        assert!(should_notify("p1", None, &ct).is_none());
 
         // Valid base64 that is not JSON at all.
         let ct = B64.encode(b"not json at all");
-        assert!(should_notify("p1", &ct).is_none());
+        assert!(should_notify("p1", None, &ct).is_none());
     }
 
     /// Zero-subscription path: `spawn_notify` must drop the frame without

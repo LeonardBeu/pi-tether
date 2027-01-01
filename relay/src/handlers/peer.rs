@@ -375,7 +375,7 @@ pub async fn handle_peer(socket: WebSocket, peer_addr: SocketAddr, state: AppSta
                                     // stored subscriptions (app peers).
                                     if let Ok(env) = parse_line(&text)
                                         && let Some(payload) =
-                                            crate::push::should_notify(&dest_peer, &env.ct)
+                                            crate::push::should_notify(&peer_id, Some(&room_id), &env.ct)
                                     {
                                         crate::push::spawn_notify(
                                             push.clone(),

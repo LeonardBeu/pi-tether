@@ -168,6 +168,7 @@ import {
   handleModelSet,
   handleThinkingSet,
   handleListModels,
+  handleFileComplete,
   type ActionCtx,
 } from "./actions/handlers.js";
 import { ensureModelRegistry } from "./actions/registry.js";
@@ -2938,6 +2939,9 @@ export function _routeClientMessageFrom(
         sender,
         msg,
       );
+      break;
+    case "file_complete":
+      void handleFileComplete(sender, msg);
       break;
   }
 }

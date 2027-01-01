@@ -1,3 +1,5 @@
+import 'package:app/config/dependencies.dart';
+import 'package:app/data/completion/file_completion_repository.dart';
 import 'package:app/data/preferences/preferences.dart';
 import 'package:app/domain/session_state.dart';
 import 'package:app/pairing/storage.dart';
@@ -411,6 +413,8 @@ class ChatPage extends StatelessWidget {
           messages: visible,
           streaming: streaming,
           onDecide: (id, decision) => vm.approveTool(id, decision),
+          onLoadOlder: vm.loadOlderHistory,
+          hasMore: vm.historyHasMore,
         );
       }(),
     };
@@ -467,6 +471,12 @@ class ChatPage extends StatelessWidget {
       attachment: context.read<AttachmentViewModel>(),
       onOpenAttach: actionsEnabled
           ? () => _openAttach(context, context.read<AttachmentViewModel>())
+          : null,
+      // Remote @-file completion: resolves through the injector's
+      // repository singleton; InputBar hides the popup when it is null
+      // (offline / revoked) or when the Pi returns no matches.
+      onCompleteFiles: actionsEnabled
+          ? injector.get<IFileCompletionRepository>().completeFiles
           : null,
       initialDraft: vm.draft,
       onDraftChanged: vm.setDraft,
@@ -573,27 +583,83 @@ class ChatPage extends StatelessWidget {
 
 // ---------------------------------------------------------------------------
 
-class _MessageList extends StatelessWidget {
+class _MessageList extends StatefulWidget {
   final List<ChatMessage> messages;
   final StreamingMessage? streaming;
   final void Function(String, ApproveDecision) onDecide;
+  final VoidCallback onLoadOlder;
+  final bool hasMore;
 
   const _MessageList({
     required this.messages,
     required this.streaming,
     required this.onDecide,
+    required this.onLoadOlder,
+    required this.hasMore,
   });
 
   @override
+  State<_MessageList> createState() => _MessageListState();
+}
+
+class _MessageListState extends State<_MessageList> {
+  final ScrollController _scroll = ScrollController();
+  bool _scrolledUp = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_onScroll);
+  }
+
+  @override
+  void dispose() {
+    _scroll
+      ..removeListener(_onScroll)
+      ..dispose();
+    super.dispose();
+  }
+
+  // `reverse: true` puts offset 0 at the bottom (newest) and
+  // maxScrollExtent at the top (oldest). Near the top, page one older
+  // batch from the Pi; SyncService dedupes and no-ops while a page is
+  // in flight, so firing repeatedly on scroll is safe.
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    // Offset 0 = bottom (newest). Show the jump-to-latest button once
+    // the user is meaningfully scrolled up from the end.
+    final up = pos.pixels > 120;
+    if (up != _scrolledUp) setState(() => _scrolledUp = up);
+    if (widget.hasMore && pos.pixels >= pos.maxScrollExtent - 120) {
+      widget.onLoadOlder();
+    }
+  }
+
+  void _jumpToLatest() {
+    if (!_scroll.hasClients) return;
+    _scroll.animateTo(
+      0,
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeOut,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final messages = widget.messages;
+    final streaming = widget.streaming;
     final itemCount = messages.length + (streaming != null ? 1 : 0);
 
     // `reverse: true` anchors the viewport to the bottom (offset 0 = newest)
     // and keeps it there as content arrives — no manual scroll-to-bottom is
     // needed. The previous animateTo-on-every-rebuild fought this and caused
     // overlapping animations (flicker / runaway scroll) during streaming.
-    return ListView.separated(
-      reverse: true,
+    return Stack(
+      children: [
+        ListView.separated(
+          controller: _scroll,
+          reverse: true,
       padding: const EdgeInsets.fromLTRB(16, 18, 16, 12),
       itemCount: itemCount,
       separatorBuilder: (context, idx) => const SizedBox(height: 14),
@@ -607,7 +673,7 @@ class _MessageList extends StatelessWidget {
         if (streaming != null && i == 0) {
           return KeyedSubtree(
             key: const ValueKey('streaming'),
-            child: StreamingBubble(streaming!),
+            child: StreamingBubble(streaming),
           );
         }
         final msgIdx = messages.length - 1 - (i - (streaming != null ? 1 : 0));
@@ -617,7 +683,8 @@ class _MessageList extends StatelessWidget {
           child: switch (msg) {
             UserMsg() => UserBubble(msg),
             AssistantMsg() => AssistantBubble(msg),
-            ToolEvent() => ToolRequestCard(tool: msg, onDecide: onDecide),
+            ToolEvent() =>
+                ToolRequestCard(tool: msg, onDecide: widget.onDecide),
             CompactionMsg() => CompactionBubble(msg),
             // Plan/73 — reasoning box attached to the turn (dimmed, tap to
             // collapse; content visible by default).
@@ -626,6 +693,23 @@ class _MessageList extends StatelessWidget {
           },
         );
       },
+        ),
+        if (_scrolledUp)
+          Positioned(
+            right: 16,
+            bottom: 16,
+            child: Material(
+              elevation: 4,
+              shape: const CircleBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: IconButton(
+                tooltip: 'Jump to latest',
+                onPressed: _jumpToLatest,
+                icon: const Icon(LucideIcons.arrowDown),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

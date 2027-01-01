@@ -6,8 +6,8 @@ part of 'protocol.dart';
 
 /// Reply to a `session_sync`. May arrive in batches; the final batch
 /// sets `eos: true`. `truncated: true` indicates Pi had more events
-/// than the requested `limit` and dropped the oldest — surfaced to
-/// logs only (no UI affordance per plan/16 D1=B).
+/// than the requested `limit`/`offset` window and dropped the oldest —
+/// the app pages backwards with a growing `offset` while it stays true.
 class SessionHistory extends ServerMessage {
   final String inReplyTo;
   final int sessionStartedAt;
