@@ -194,6 +194,21 @@ class CompactionMsg extends ChatMessage {
 /// Plan/73 — reasoning text of an assistant turn, rendered as a dimmed box
 /// attached to the turn. Content stays visible by default; the collapse state
 /// is ephemeral per-widget UI state (never persisted — see ThinkingBox).
+/// Model-initiated notification (notify_owner tool), rendered as a
+/// centered system card. Persisted so it survives reconnect; the live
+/// banner is transient UI state in the ViewModel.
+class AgentNotifyMsg extends ChatMessage {
+  final String text;
+  const AgentNotifyMsg({required super.id, required this.text});
+
+  @override
+  bool operator ==(Object other) =>
+      other is AgentNotifyMsg && other.id == id && other.text == text;
+
+  @override
+  int get hashCode => Object.hash(id, text);
+}
+
 class ThinkingMsg extends ChatMessage {
   final String text;
   const ThinkingMsg({required super.id, required this.text});

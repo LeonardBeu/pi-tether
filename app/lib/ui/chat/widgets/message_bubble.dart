@@ -111,6 +111,51 @@ class UserBubble extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
+// AgentNotifyBubble — centered system card for model-initiated notifications
+// ---------------------------------------------------------------------------
+
+/// A notification the agent sent via `notify_owner` (e.g. 'Tests passed').
+/// Distinct from assistant text: bell icon + muted card, centered.
+class AgentNotifyBubble extends StatelessWidget {
+  final AgentNotifyMsg message;
+  const AgentNotifyBubble(this.message, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: colors.border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(LucideIcons.bell, size: 13, color: colors.accent),
+              const SizedBox(width: 8),
+              Flexible(
+                child: SelectableText(
+                  message.text,
+                  style: context.typo.sansBody.copyWith(
+                    fontSize: 12,
+                    color: colors.text,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // CompactionBubble — centered system card (plan/32)
 // ---------------------------------------------------------------------------
 

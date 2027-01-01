@@ -17,6 +17,9 @@ class Preferences extends ChangeNotifier {
   final FlutterSecureStorage _store;
   bool _hideToolCalls = false;
   bool _collapseThinking = false;
+  // Default ON: model-initiated notifications (notify_owner) are enabled
+  // unless the user turns them off. Declared on every session_sync.
+  bool _agentNotify = true;
   String? _selectedPeerEpk;
   String? _relayUrl;
   bool _onboardingCompleted = false;
@@ -30,6 +33,7 @@ class Preferences extends ChangeNotifier {
 
   static const _kHideToolCallsKey = 'prefs.hide_tool_calls';
   static const _kCollapseThinkingKey = 'prefs.collapse_thinking';
+  static const _kAgentNotifyKey = 'prefs.agent_notify';
   static const _kSelectedPeerEpkKey = 'prefs.selected_peer_epk';
   static const _kRelayUrlKey = 'prefs.relay_url';
   static const _kOnboardingCompletedKey = 'prefs.onboarding_completed';
@@ -43,6 +47,10 @@ class Preferences extends ChangeNotifier {
   /// True → every thinking block starts collapsed. Tapping a block still
   /// toggles it individually; this is only the default.
   bool get collapseThinking => _collapseThinking;
+
+  /// True → the Pi may send model-initiated `agent_notify` frames (banner +
+  /// chat entry when connected, push when offline). Default true.
+  bool get agentNotify => _agentNotify;
 
   /// Epoch of the peer the user last picked from Home — the one
   /// `/chat` will connect to when it mounts. Null = no peer selected yet
@@ -138,6 +146,14 @@ class Preferences extends ChangeNotifier {
       changed = true;
     }
 
+    // Absent key = default ON (only an explicit 'false' disables).
+    final agentNotifyNext =
+        await _store.read(key: _kAgentNotifyKey) != 'false';
+    if (agentNotifyNext != _agentNotify) {
+      _agentNotify = agentNotifyNext;
+      changed = true;
+    }
+
     final selected = await _store.read(key: _kSelectedPeerEpkKey);
     final cleaned = (selected != null && selected.isNotEmpty) ? selected : null;
     if (cleaned != _selectedPeerEpk) {
@@ -181,6 +197,13 @@ class Preferences extends ChangeNotifier {
     }
 
     if (changed) notifyListeners();
+  }
+
+  Future<void> setAgentNotify(bool value) async {
+    if (_agentNotify == value) return;
+    _agentNotify = value;
+    await _store.write(key: _kAgentNotifyKey, value: value.toString());
+    notifyListeners();
   }
 
   Future<void> setCollapseThinking(bool value) async {

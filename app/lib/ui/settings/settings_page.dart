@@ -59,6 +59,8 @@ class SettingsPage extends StatelessWidget {
             const NotificationsSection(),
           ],
           Divider(color: colors.border, height: 1),
+          const _AgentNotifySection(),
+          Divider(color: colors.border, height: 1),
           const _SectionHeader('Pairings', hint: 'swipe left to revoke'),
           switch (state) {
             SettingsLoading() => Padding(
@@ -364,6 +366,44 @@ class _DisplaySection extends StatelessWidget {
           ),
           value: prefs.collapseThinking,
           onChanged: (v) => prefs.setCollapseThinking(v),
+        ),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+}
+
+/// Model-initiated notifications (notify_owner). All platforms: the Pi
+/// only sends `agent_notify` to apps that declare the opt-in on every
+/// session_sync, so this toggle takes effect on the next sync.
+class _AgentNotifySection extends StatelessWidget {
+  const _AgentNotifySection();
+
+  @override
+  Widget build(BuildContext context) {
+    final prefs = context.watch<Preferences>();
+    final colors = context.colors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const _SectionHeader('Agent notifications'),
+        SwitchListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 18),
+          activeThumbColor: colors.accent,
+          title: Text(
+            'Allow agents to notify you',
+            style: context.typo.sansBody.copyWith(color: colors.text),
+          ),
+          subtitle: Text(
+            'The agent can notify you mid-turn — e.g. when tests finish — ' +
+                'even before its reply is done.',
+            style: context.typo.sansBody.copyWith(
+              color: colors.muted,
+              fontSize: 12,
+            ),
+          ),
+          value: prefs.agentNotify,
+          onChanged: (v) => prefs.setAgentNotify(v),
         ),
         const SizedBox(height: 8),
       ],

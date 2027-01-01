@@ -335,6 +335,18 @@ History event `thinking` — replay in `session_sync`, **before** the `agent_mes
 
 Emitted only when the sender asked for `thinking: true` (in this or an earlier sync). A peer without the flag sees exactly the old history.
 
+## Agent notifications (`notify_owner`)
+
+The model can notify the owner **mid-turn** (e.g. "notify me when tests are done") via the `notify_owner` tool — not only at turn end. Same learned-capability rule as thinking: `session_sync` gains `agent_notify?` (per-sender, latest sync wins; absence = off). The extension sends `agent_notify` only to opted-in peers (live broadcast), and for offline opted-in owners via the drop→push path gated on last-known opt-in. The tool reports how many connected owners received it; duplicate text within 10s is refused.
+
+ServerMessage `agent_notify`:
+
+```jsonc
+{ "type": "agent_notify", "id": "<uuid>", "message": "Tests passed: 42 passed, 0 failed.", "in_reply_to": "<turn id>" }
+```
+
+The app persists it as a chat entry (dedupe by `id`) and shows a dismissible banner; the relay pushes `message` verbatim when the owner is offline (unique `id` → distinct push tag, so notifications stack).
+
 ### Size limit
 Thinking text is truncated to **16 KB** per event with the `… (truncated)` suffix, to keep `session_history` under the relay's **4 MiB** cap. Live deltas have no per-chunk clamp (only the capability gate).
 
@@ -422,21 +434,25 @@ Short **Pi-side, in-memory** queue owned by Android: while a turn is active, the
 
 When a frame's destination peer is **offline** and has a stored browser
 subscription, the relay delivers a **web push** (RFC 8291, self-hosted VAPID)
-instead of dropping the frame. Notify policy is deliberately narrow — exactly
-two kinds push:
+instead of dropping the frame. Notify policy is deliberately narrow — two automatic kinds push, plus
+model-initiated `agent_notify` (the extension only sends it to opted-in
+owners, so the relay needs no opt-in state):
 
 - `agent_done` → body "Turn complete".
+- `agent_notify` → body = the frame's `message` (silent when empty).
 - `extension_ui_request` with an interactive dialog method (`select`,
   `confirm`, `input`, `editor`) → body = the question title (first question
   text as fallback). `notify` and every other kind — including unknown ones —
   stay silent.
 
 Payload: `{"title":"Pi Tether","body":"…","tag":"peer:<sender>:<room>"}`.
-The tag is constant per sender chat (sender peer + sender `room_id`)
-— `peer:<sender>` when no room is known — so the newest push for a
-chat **replaces** the previous one in the notification tray instead
-of stacking one per turn (including replays). Long bodies are truncated at a UTF-8 character boundary so
-the payload fits the push service's 4096-byte limit.
+Automatic event tags are constant per sender chat (sender peer + sender
+`room_id`) — `peer:<sender>` when no room is known — so the newest push
+for a chat **replaces** the previous one in the notification tray instead
+of stacking one per turn (including replays). For `agent_notify`, the tag
+appends the frame's `id` (or `in_reply_to`) so distinct notifications stack
+instead of replacing one another. Long bodies are truncated at a UTF-8
+character boundary so the payload fits the push service's 4096-byte limit.
 
 A question fired while the owner is away is **re-announced on reconnect**:
 the `session_sync` handler replays every pending ask_user flow (UI, headless,

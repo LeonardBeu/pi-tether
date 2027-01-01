@@ -55,21 +55,30 @@ fn first_question_text(frame: &serde_json::Value) -> Option<String> {
 /// Pure decision: map a routed frame's inner JSON `ct` (base64 of JSON) to a
 /// push payload, or `None` when the frame type must not notify.
 ///
-/// Notify policy (owner's choice, 2026-12-23): exactly two event kinds push —
-/// the turn ending (`agent_done`) and the agent asking a question
-/// (`extension_ui_request` with an interactive dialog method: `select`,
-/// `confirm`, `input`, or `editor`; `notify` is a status update and stays
-/// silent). Per-tool-result and per-message pushes proved too noisy, so every
-/// other frame type — including unknown ones — stays silent.
+/// Notify policy (owner's choice, 2026-12-23): exactly two automatic event
+/// kinds push — the turn ending (`agent_done`) and the agent asking a
+/// question (`extension_ui_request` with an interactive dialog method:
+/// `select`, `confirm`, `input`, or `editor`; `notify` is a status update
+/// and stays silent). Per-tool-result and per-message pushes proved too
+/// noisy, so every other frame type — including unknown ones — stays silent.
+/// The third kind is model-initiated: `agent_notify` (the `notify_owner`
+/// tool) pushes its `message` verbatim. The extension only sends it to
+/// owners who opted in via `session_sync.agent_notify`, so the relay needs
+/// no opt-in state of its own.
 ///
-/// The tag is constant per sender chat — `peer:<sender>:<room>` when a
-/// non-empty room is known, `peer:<sender>` otherwise — so the newest
-/// push for a chat replaces the previous one in the notification tray
-/// (including replays), instead of stacking one per turn. Group by the
-/// *sender* (peer + hello `room_id`, one per Pi chat): the destination
-/// room is always "main" for app peers, so grouping by destination
-/// would collapse every chat into one slot.
-pub fn should_notify(sender_peer: &str, sender_room: Option<&str>, ct: &str) -> Option<PushPayload> {
+/// Existing automatic events use a constant tag per sender chat —
+/// `peer:<sender>:<room>` when a non-empty room is known, `peer:<sender>`
+/// otherwise — so the newest push replaces the previous one in the
+/// notification tray. `agent_notify` appends its frame id (or
+/// `in_reply_to`) so distinct model-initiated notifications stack instead
+/// of replacing one another. Group by the *sender* (peer + hello `room_id`,
+/// one per Pi chat): the destination room is always "main" for app peers,
+/// so grouping by destination would collapse every chat into one slot.
+pub fn should_notify(
+    sender_peer: &str,
+    sender_room: Option<&str>,
+    ct: &str,
+) -> Option<PushPayload> {
     let decoded = B64.decode(ct).ok()?;
     // Undecodable base64 or non-JSON payload → silent.
     let frame: serde_json::Value = serde_json::from_slice(&decoded).unwrap_or_default();
@@ -77,6 +86,13 @@ pub fn should_notify(sender_peer: &str, sender_room: Option<&str>, ct: &str) -> 
         .get("type")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
+    let id = |key: &str| {
+        frame
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let suffix = id("id").or_else(|| id("in_reply_to")).unwrap_or(ct_name);
     let body = match ct_name {
         "extension_ui_request" => match frame.get("method").and_then(serde_json::Value::as_str) {
             Some("select") | Some("confirm") | Some("input") | Some("editor") => {
@@ -92,6 +108,12 @@ pub fn should_notify(sender_peer: &str, sender_room: Option<&str>, ct: &str) -> 
             _ => return None,
         },
         "agent_done" => "Turn complete".to_string(),
+        "agent_notify" => frame
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?
+            .to_string(),
         _ => return None,
     };
     // The sender rejects any plaintext over MAX_PUSH_PAYLOAD; a long question
@@ -102,6 +124,11 @@ pub fn should_notify(sender_peer: &str, sender_room: Option<&str>, ct: &str) -> 
     let tag = match sender_room.filter(|r| !r.is_empty()) {
         Some(room) => format!("peer:{sender_peer}:{room}"),
         None => format!("peer:{sender_peer}"),
+    };
+    let tag = if ct_name == "agent_notify" {
+        format!("{tag}:{suffix}")
+    } else {
+        tag
     };
     let mut body = body;
     loop {
@@ -201,6 +228,33 @@ mod tests {
     fn notify(frame: serde_json::Value) -> PushPayload {
         let ct = B64.encode(serde_json::to_vec(&frame).unwrap());
         should_notify("p1", Some("r1"), &ct).expect("known type must notify")
+    }
+
+    #[test]
+    fn agent_notify_pushes_message_with_unique_id_tag() {
+        let p = notify(serde_json::json!({
+            "type": "agent_notify",
+            "id": "n1",
+            "message": "Tests passed: 42 passed, 0 failed.",
+        }));
+        assert_eq!(p.title, "Pi Tether");
+        assert_eq!(p.body, "Tests passed: 42 passed, 0 failed.");
+        // Unique id → distinct tag, so consecutive notifications stack.
+        assert_eq!(p.tag, "peer:p1:r1:n1");
+    }
+
+    #[test]
+    fn agent_notify_without_message_is_silent() {
+        for frame in [
+            serde_json::json!({"type": "agent_notify", "id": "n1"}),
+            serde_json::json!({"type": "agent_notify", "id": "n2", "message": "  "}),
+        ] {
+            let ct = B64.encode(serde_json::to_vec(&frame).unwrap());
+            assert!(
+                should_notify("p1", None, &ct).is_none(),
+                "{frame} must not notify"
+            );
+        }
     }
 
     #[test]

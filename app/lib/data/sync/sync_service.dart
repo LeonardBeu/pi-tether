@@ -95,7 +95,7 @@ class SyncService extends Service {
   // they are never cleared wholesale (that would reclassify a late
   // reply as a newest-page reply).
   final Map<String, ({String epk, String room, int offset, int gen})>
-      _olderPageTargets = {};
+  _olderPageTargets = {};
 
   void _resetHistoryPaging() {
     _historyHasMore = false;
@@ -130,10 +130,27 @@ class SyncService extends Service {
   final Duration pendingSendTimeout;
   final Map<String, Timer> _pendingSendTimers = {};
 
+  static bool _defaultAgentNotifyEnabled() => true;
+
+  /// Transient live notifications (agent_notify). Persisted as chat entries
+  /// too; this stream only drives the dismissible banner. Seen ids suppress
+  /// duplicate frames from reopening/resetting the banner (the record is
+  /// already deduped by _upsert).
+  final StreamController<AgentNotify> _agentNotifyController =
+      StreamController<AgentNotify>.broadcast();
+  Stream<AgentNotify> get agentNotifyStream => _agentNotifyController.stream;
+  final Set<String> _seenAgentNotifyIds = {};
+
+  /// Live owner opt-in for `agent_notify` (Preferences.agentNotify).
+  /// Read on every sync so a toggle takes effect on the next requestSync.
+  /// Defaults to true so direct/test constructions keep the default ON.
+  final bool Function() agentNotifyEnabled;
+
   SyncService(
     this._conn,
     this._boxes, {
     this.pendingSendTimeout = const Duration(seconds: 20),
+    this.agentNotifyEnabled = _defaultAgentNotifyEnabled,
   }) {
     _connSub = _conn.statusStream.listen(_onStatus);
     _roomsSub = _conn.roomsStream.listen((_) {
@@ -427,8 +444,14 @@ class SyncService extends Service {
     _nextHistoryOffset = 0;
     // Plan/73 — declare thinking capability: the Pi only streams
     // `thinking_chunk` / thinking history events to declaring apps.
+    // agent_notify: the Pi only sends notify_owner frames to opted-in apps.
     ch.send(
-      SessionSync(id: _newId(), limit: _historyPageSize, thinking: true),
+      SessionSync(
+        id: _newId(),
+        limit: _historyPageSize,
+        thinking: true,
+        agentNotify: agentNotifyEnabled(),
+      ),
     );
   }
 
@@ -453,6 +476,7 @@ class SyncService extends Service {
         limit: _historyPageSize,
         offset: _nextHistoryOffset,
         thinking: true,
+        agentNotify: agentNotifyEnabled(),
       ),
     );
   }
@@ -563,6 +587,28 @@ class SyncService extends Service {
         final text = _finalizeSegment();
         _clearSteeringLabel(inReplyTo);
         _setWorking(false, preview: text.isEmpty ? null : text);
+
+      case AgentNotify(:final id, :final message):
+        // Locally disabled (toggle off, sync not yet sent): drop entirely.
+        if (!agentNotifyEnabled()) break;
+        // Persisted as a system-style chat entry (dedupe by wire id) AND
+        // surfaced transiently for the banner. No working-flag change:
+        // notifications are mid-turn events, not turn boundaries.
+        // ignore: discarded_futures
+        _upsert(
+          MsgRole.agentNotify,
+          id,
+          (seq, existing) =>
+              existing ??
+              MessageRecord(
+                id: id,
+                seq: seq,
+                role: MsgRole.agentNotify,
+                text: message,
+                ts: DateTime.now(),
+              ),
+        );
+        if (_seenAgentNotifyIds.add(id)) _agentNotifyController.add(msg);
 
       case AgentMessage(:final inReplyTo, :final text):
         // ignore: discarded_futures
@@ -824,8 +870,8 @@ class SyncService extends Service {
         // PREPEND: older rows first (in server order), then everything
         // already loaded. Dedupe by (role, id) — live events arriving
         // between pages shift the offset window, so a boundary row can
-        // legitimately appear in both pages. Pending rows stay put:
-        // they are part of the existing set, newest at the end.
+        // legitimately appear in both pages. Pending and notification rows
+        // stay in the existing set, newest at the end.
         final existing = [
           for (final v in box.values) MessageRecord.fromJson(_coerce(v)),
         ]..sort((a, b) => a.seq.compareTo(b.seq));
@@ -846,15 +892,14 @@ class SyncService extends Service {
             existing[j].copyWith(seq: older.length + j),
         ];
       } else {
-        // Newest page: SUBSTITUTE. Preserve local pending user rows the
-        // Pi hasn't echoed yet.
+        // Newest page: SUBSTITUTE. Preserve local pending user rows and
+        // agent_notify rows that the Pi does not replay in history.
         final preserved = <MessageRecord>[];
         for (final v in box.values) {
           final r = MessageRecord.fromJson(_coerce(v));
-          if (r.role == MsgRole.user &&
-              r.pending &&
-              !historyIds.contains(_key(r.role, r.id))) {
-            preserved.add(r);
+          if ((r.role == MsgRole.user && r.pending) ||
+              r.role == MsgRole.agentNotify) {
+            if (!historyIds.contains(_key(r.role, r.id))) preserved.add(r);
           }
         }
         desired = <MessageRecord>[
@@ -1003,7 +1048,8 @@ class SyncService extends Service {
           );
         // Plan/73 — reasoning replayed ahead of the assistant text it precedes.
         case ThinkingEvt(:final inReplyTo, :final text):
-          final k = (thinkingOccurrences[inReplyTo] = (thinkingOccurrences[inReplyTo] ?? 0) + 1);
+          final k = (thinkingOccurrences[inReplyTo] =
+              (thinkingOccurrences[inReplyTo] ?? 0) + 1);
           out.add(
             MessageRecord(
               id: k == 1 ? 'thinking_$inReplyTo' : 'thinking_${inReplyTo}_$k',
@@ -1406,6 +1452,7 @@ class SyncService extends Service {
     _streamingController.close();
     _eventController.close();
     _extensionUiController.close();
+    _agentNotifyController.close();
     _workingController.close();
     _queuedController.close();
   }

@@ -34,6 +34,7 @@ class ChatViewModel extends ViewModel<ChatState> {
   StreamSubscription<List<QueuedMsg>>? _queuedSub;
   StreamSubscription<SessionEvent>? _eventSub;
   StreamSubscription<ExtensionUiRequest>? _uiReqSub;
+  StreamSubscription<AgentNotify>? _agentNotifySub;
   StreamSubscription<Map<String, List<RoomInfo>>>? _roomsSub;
   StreamSubscription<ConnectionStatus>? _statusSub;
 
@@ -55,6 +56,10 @@ class ChatViewModel extends ViewModel<ChatState> {
   // / resolved). Surfaced to the modal so the user can retry instead of staring
   // at a closed/dismissed flow that's still blocked on desktop.
   String? _pendingUiError;
+  // Live agent_notify banner (transient; the chat entry is persisted by
+  // SyncService). Auto-clears after 8s; dismissible via the banner's X.
+  AgentNotify? _agentNotifyBanner;
+  Timer? _agentNotifyTimer;
   RuntimeRecord _runtime = const RuntimeRecord();
   bool _pairingRevoked = false;
   String? _peerOfflineReason;
@@ -72,6 +77,7 @@ class ChatViewModel extends ViewModel<ChatState> {
     _queuedSub = _sync.queuedStream.listen(_onQueued);
     _eventSub = _sync.events.listen(_onEvent);
     _uiReqSub = _sync.extensionUiRequestStream.listen(_onExtensionUiRequest);
+    _agentNotifySub = _sync.agentNotifyStream.listen(_onAgentNotify);
     _roomsSub = _conn.roomsStream.listen((_) => _recompute());
     _statusSub = _conn.statusStream.listen(_onStatus);
     // ignore: discarded_futures
@@ -317,6 +323,7 @@ class ChatViewModel extends ViewModel<ChatState> {
       queuedMessages: _queuedMessages,
       pendingUiRequest: _pendingUiRequest,
       pendingUiError: _pendingUiError,
+      agentNotifyBanner: _agentNotifyBanner,
     );
   }
 
@@ -389,9 +396,24 @@ class ChatViewModel extends ViewModel<ChatState> {
     await _conn.switchTo(peer);
   }
 
+  void _onAgentNotify(AgentNotify notify) {
+    _agentNotifyBanner = notify;
+    _agentNotifyTimer?.cancel();
+    _agentNotifyTimer = Timer(const Duration(seconds: 8), dismissAgentNotify);
+    _recompute();
+  }
+
+  void dismissAgentNotify() {
+    if (_agentNotifyBanner == null) return;
+    _agentNotifyBanner = null;
+    _agentNotifyTimer?.cancel();
+    _recompute();
+  }
+
   @override
   void dispose() {
     _disposed = true;
+    _agentNotifyTimer?.cancel();
     _msgsSub?.cancel();
     _runtimeSub?.cancel();
     _streamingSub?.cancel();
@@ -399,6 +421,7 @@ class ChatViewModel extends ViewModel<ChatState> {
     _queuedSub?.cancel();
     _eventSub?.cancel();
     _uiReqSub?.cancel();
+    _agentNotifySub?.cancel();
     _roomsSub?.cancel();
     _statusSub?.cancel();
     super.dispose();

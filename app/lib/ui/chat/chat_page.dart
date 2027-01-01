@@ -77,6 +77,13 @@ class ChatPage extends StatelessWidget {
             // surfaces those, and stacking duplicates noise the surface.
             if (state is ChatReady && state.pairingRevoked)
               _RevokedBanner(onRePair: () => context.go('/pair')),
+            // Live agent_notify (notify_owner) — dismissible, auto-clears
+            // after 8s. The persisted entry also renders in the list.
+            if (state is ChatReady && state.agentNotifyBanner != null)
+              _AgentNotifyBanner(
+                message: state.agentNotifyBanner!.message,
+                onDismiss: vm.dismissAgentNotify,
+              ),
             Expanded(child: _buildBody(context, state, vm)),
             _buildInput(context, state, vm),
           ],
@@ -682,6 +689,7 @@ class _MessageListState extends State<_MessageList> {
             // Plan/73 — reasoning box attached to the turn (dimmed, tap to
             // collapse; content visible by default).
             ThinkingMsg() => ThinkingBox(text: msg.text),
+            AgentNotifyMsg() => AgentNotifyBubble(msg),
           },
         );
       },
@@ -740,6 +748,44 @@ class _EmptyState extends StatelessWidget {
               child: Text(actionLabel!),
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Live agent_notify banner: accent-colored, bell icon, dismissible.
+/// The persisted chat entry remains in the message list.
+class _AgentNotifyBanner extends StatelessWidget {
+  final String message;
+  final VoidCallback onDismiss;
+  const _AgentNotifyBanner({required this.message, required this.onDismiss});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Container(
+      width: double.infinity,
+      color: colors.accent.withValues(alpha: 0.18),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(
+        children: [
+          Icon(LucideIcons.bell, color: colors.accent, size: 15),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: context.typo.sansBody.copyWith(
+                fontSize: 12,
+                color: colors.text,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          GestureDetector(
+            onTap: onDismiss,
+            child: Icon(LucideIcons.x, color: colors.text, size: 15),
+          ),
         ],
       ),
     );
